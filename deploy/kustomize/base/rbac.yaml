@@ -1,0 +1,65 @@
+# Les droits du service, et rien de plus.
+#
+# Deux rôles :
+# - dbaas-agent-cluster : lecture des classes de stockage, pour savoir si un
+#   disque peut grandir. Lié à tout le cluster, sans aucune écriture.
+# - dbaas-agent-team : les droits sur les bases. C'est un ClusterRole pour
+#   n'être écrit qu'une fois, mais il n'est JAMAIS lié par un
+#   ClusterRoleBinding : seulement par un RoleBinding dans chaque namespace
+#   d'équipe (voir overlays/k3d/teams.yaml). Hors de ces namespaces, le
+#   service n'a aucun de ces droits.
+#
+# Ce que le service ne peut pas faire, par construction :
+# - lire un Secret (ni get, ni list, ni watch) : il peut seulement en créer ;
+# - supprimer autre chose qu'un objet CloudNativePG ;
+# - ouvrir un shell dans un pod (pods/exec), lire des logs, toucher aux pods ;
+# - créer un namespace ou modifier ses propres droits.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dbaas-agent
+  namespace: dbaas-agent
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dbaas-agent-cluster
+rules:
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dbaas-agent-cluster
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dbaas-agent-cluster
+subjects:
+  - kind: ServiceAccount
+    name: dbaas-agent
+    namespace: dbaas-agent
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dbaas-agent-team
+rules:
+  # Les instances : créer, lire, redimensionner, supprimer.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  # Les bases : créer, lire, supprimer.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["databases"]
+    verbs: ["get", "list", "create", "delete"]
+  # Les sauvegardes : lancer et lire. Pas de suppression.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["backups"]
+    verbs: ["get", "list", "create"]
+  # Les Secrets : écrire, jamais lire.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]

@@ -1,0 +1,17 @@
+# Quotas par équipe. Une équipe absente de ce fichier n'existe pas pour le
+# service. Les quantités suivent la notation Kubernetes.
+#
+# instances : nombre d'instances PostgreSQL de l'équipe
+# storage   : somme des disques (taille x nombre de serveurs)
+# cpu       : somme des CPU demandés
+# memory    : somme de la mémoire demandée
+defaults:
+  instances: 2
+  storage: 20Gi
+  cpu: "2"
+  memory: 4Gi
+teams:
+  paiement: {}
+  data:
+    instances: 1
+    storage: 10Gi
