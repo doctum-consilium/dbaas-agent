@@ -46,19 +46,20 @@ func TestMockPlansTheDemoRequest(t *testing.T) {
 
 func TestMockRules(t *testing.T) {
 	for request, want := range map[string]Step{
-		"supprime l'instance paiement-db de l'équipe paiement":                              {Tool: "delete_instance", Args: map[string]any{"team": "paiement", "instance": "paiement-db"}},
-		"supprime l'utilisateur app de l'instance paiement-db de l'équipe paiement":         {Tool: "delete_user", Args: map[string]any{"team": "paiement", "instance": "paiement-db", "user": "app"}},
-		"efface la base nommée shop de l'instance paiement-db de l'équipe paiement":         {Tool: "delete_database", Args: map[string]any{"team": "paiement", "instance": "paiement-db", "database": "shop"}},
-		"agrandis l'instance paiement-db de l'équipe paiement à 10 Go":                      {Tool: "resize_instance", Args: map[string]any{"team": "paiement", "instance": "paiement-db", "storage": "10Gi"}},
-		"passe l'instance entrepot de l'équipe data à 3 serveurs, 2 cpu et 2 Go de mémoire": {Tool: "resize_instance", Args: map[string]any{"team": "data", "instance": "entrepot", "replicas": float64(3), "cpu": "2", "memory": "2Gi"}},
-		"sauvegarde l'instance paiement-db de l'équipe paiement":                            {Tool: "backup_instance", Args: map[string]any{"team": "paiement", "instance": "paiement-db"}},
-		"liste les sauvegardes de l'équipe paiement":                                        {Tool: "list_backups", Args: map[string]any{"team": "paiement", "instance": "paiement-db"}},
-		"restaure l'instance paiement-db de l'équipe paiement vers paiement-copie":          {Tool: "restore_instance", Args: map[string]any{"team": "paiement", "source_instance": "paiement-db", "instance": "paiement-copie"}},
-		"quel est le quota de l'équipe data ?":                                              {Tool: "get_quota", Args: map[string]any{"team": "data"}},
-		"liste les instances de l'équipe paiement":                                          {Tool: "list_instances", Args: map[string]any{"team": "paiement"}},
-		"quel est l'état de l'instance paiement-db de l'équipe paiement ?":                  {Tool: "get_instance", Args: map[string]any{"team": "paiement", "instance": "paiement-db"}},
-		"montre le journal d'audit de l'équipe paiement":                                    {Tool: "read_audit_log", Args: map[string]any{"team": "paiement"}},
-		"ajoute un utilisateur lecteur à l'instance paiement-db de l'équipe paiement":       {Tool: "create_user", Args: map[string]any{"team": "paiement", "instance": "paiement-db", "user": "lecteur"}},
+		"supprime l'instance paiement-db de l'équipe paiement":                                                                  {Tool: "delete_instance", Args: map[string]any{"team": "paiement", "instance": "paiement-db"}},
+		"supprime l'utilisateur app de l'instance paiement-db de l'équipe paiement":                                             {Tool: "delete_user", Args: map[string]any{"team": "paiement", "instance": "paiement-db", "user": "app"}},
+		"efface la base nommée shop de l'instance paiement-db de l'équipe paiement":                                             {Tool: "delete_database", Args: map[string]any{"team": "paiement", "instance": "paiement-db", "database": "shop"}},
+		"agrandis l'instance paiement-db de l'équipe paiement à 10 Go":                                                          {Tool: "resize_instance", Args: map[string]any{"team": "paiement", "instance": "paiement-db", "storage": "10Gi"}},
+		"passe l'instance entrepot de l'équipe data à 3 serveurs, 2 cpu et 2 Go de mémoire":                                     {Tool: "resize_instance", Args: map[string]any{"team": "data", "instance": "entrepot", "replicas": float64(3), "cpu": "2", "memory": "2Gi"}},
+		"sauvegarde l'instance paiement-db de l'équipe paiement":                                                                {Tool: "backup_instance", Args: map[string]any{"team": "paiement", "instance": "paiement-db"}},
+		"liste les sauvegardes de l'équipe paiement":                                                                            {Tool: "list_backups", Args: map[string]any{"team": "paiement", "instance": "paiement-db"}},
+		"restaure l'instance paiement-db de l'équipe paiement vers paiement-copie":                                              {Tool: "restore_instance", Args: map[string]any{"team": "paiement", "source_instance": "paiement-db", "instance": "paiement-copie"}},
+		"restaure l'instance paiement-db de l'équipe paiement depuis l'archive paiement-db-3f9a1c vers paiement-db-2 avec 5 Go": {Tool: "restore_instance", Args: map[string]any{"team": "paiement", "source_instance": "paiement-db", "source_archive": "paiement-db-3f9a1c", "instance": "paiement-db-2", "storage": "5Gi"}},
+		"quel est le quota de l'équipe data ?":                                                                                  {Tool: "get_quota", Args: map[string]any{"team": "data"}},
+		"liste les instances de l'équipe paiement":                                                                              {Tool: "list_instances", Args: map[string]any{"team": "paiement"}},
+		"quel est l'état de l'instance paiement-db de l'équipe paiement ?":                                                      {Tool: "get_instance", Args: map[string]any{"team": "paiement", "instance": "paiement-db"}},
+		"montre le journal d'audit de l'équipe paiement":                                                                        {Tool: "read_audit_log", Args: map[string]any{"team": "paiement"}},
+		"ajoute un utilisateur lecteur à l'instance paiement-db de l'équipe paiement":                                           {Tool: "create_user", Args: map[string]any{"team": "paiement", "instance": "paiement-db", "user": "lecteur"}},
 	} {
 		got := steps(t, request)
 		if len(got) != 1 || got[0].Tool != want.Tool || !reflect.DeepEqual(got[0].Args, want.Args) {

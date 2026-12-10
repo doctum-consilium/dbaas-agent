@@ -24,6 +24,7 @@ var (
 	storageRe  = regexp.MustCompile(`(\d+)\s*(?:go|gi|gb)\b`)
 	cpuRe      = regexp.MustCompile(`(\d+(?:[.,]\d+)?)\s*(?:v?cpu|c[œo]urs?)`)
 	replicasRe = regexp.MustCompile(`(\d+)\s*(?:serveurs?|r[ée]plicas?)`)
+	archiveRe  = regexp.MustCompile(`archive\s+([a-z][a-z0-9-]*)`)
 	targetRe   = regexp.MustCompile(`(?:vers|dans|sous le nom)\s+(?:l'instance\s+|une instance\s+)?([a-z][a-z0-9-]*)`)
 )
 
@@ -120,6 +121,9 @@ func (Mock) Plan(_ context.Context, request string, _ []core.ToolSpec) (*Plan, e
 		args := map[string]any{"team": team, "source_instance": instance, "instance": target}
 		if v, ok := sizing["storage"]; ok {
 			args["storage"] = v
+		}
+		if archive := find(archiveRe, q); archive != "" {
+			args["source_archive"] = archive
 		}
 		return one("restore_instance", args, "Restaurer la dernière sauvegarde dans une nouvelle instance."), nil
 
