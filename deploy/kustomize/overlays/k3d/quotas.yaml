@@ -1,0 +1,11 @@
+# Quotas de la démo k3d. Petits exprès : un refus se montre en une commande.
+defaults:
+  instances: 2
+  storage: 12Gi
+  cpu: "2"
+  memory: 2Gi
+teams:
+  paiement: {}
+  data:
+    instances: 1
+    storage: 2Gi

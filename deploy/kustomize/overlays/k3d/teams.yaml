@@ -1,0 +1,44 @@
+# Une équipe = un namespace team-<nom> + un RoleBinding.
+# C'est l'administrateur de la plateforme qui les pose, pas le service :
+# le service n'a pas le droit de créer un namespace ni un RoleBinding.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: team-paiement
+  labels:
+    dbaas-agent/team: paiement
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dbaas-agent
+  namespace: team-paiement
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dbaas-agent-team
+subjects:
+  - kind: ServiceAccount
+    name: dbaas-agent
+    namespace: dbaas-agent
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: team-data
+  labels:
+    dbaas-agent/team: data
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dbaas-agent
+  namespace: team-data
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dbaas-agent-team
+subjects:
+  - kind: ServiceAccount
+    name: dbaas-agent
+    namespace: dbaas-agent

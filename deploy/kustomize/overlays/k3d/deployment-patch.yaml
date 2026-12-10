@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dbaas-agent
+  namespace: dbaas-agent
+spec:
+  template:
+    spec:
+      containers:
+        - name: dbaas-agent
+          imagePullPolicy: Never
+          env:
+            # Le stockage objet de la démo. Le service écrit ces trois
+            # valeurs dans chaque instance ; il ne lit jamais le Secret.
+            - name: BACKUP_DESTINATION_PATH
+              value: s3://dbaas-backups
+            - name: BACKUP_ENDPOINT_URL
+              value: http://objectstore.objectstore.svc:7070
+            - name: BACKUP_CREDENTIALS_SECRET
+              value: backup-credentials

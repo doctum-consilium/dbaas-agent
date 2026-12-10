@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - teams.yaml
+  - objectstore.yaml
+images:
+  - name: ghcr.io/doctum-consilium/dbaas-agent
+    newName: dbaas-agent
+    newTag: dev
+patches:
+  - path: deployment-patch.yaml
+configMapGenerator:
+  - name: dbaas-agent-quotas
+    namespace: dbaas-agent
+    behavior: replace
+    files:
+      - quotas.yaml

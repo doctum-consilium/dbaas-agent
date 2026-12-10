@@ -1,0 +1,94 @@
+# Un stockage objet compatible S3, pour la démo des sauvegardes.
+# Versity S3 Gateway sert un simple dossier : chaque sous-dossier est un
+# bucket. Les données sont dans un volume éphémère : c'est une démo, pas un
+# lieu où garder des sauvegardes.
+#
+# Les identifiants ne sont pas dans ce fichier. scripts/demo-k3d.sh les
+# tire au hasard et crée les deux Secrets :
+# - objectstore/objectstore-credentials, lu par ce Deployment ;
+# - team-*/backup-credentials, lu par l'opérateur CloudNativePG.
+# Le service dbaas-agent ne lit ni l'un ni l'autre.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: objectstore
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: objectstore
+  namespace: objectstore
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: objectstore
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: objectstore
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: create-bucket
+          image: versity/versitygw:v1.12.0
+          command: ["mkdir", "-p", "/data/buckets/dbaas-backups", "/data/meta"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      containers:
+        - name: versitygw
+          image: versity/versitygw:v1.12.0
+          args: ["--port", ":7070", "posix", "--sidecar", "/data/meta", "/data/buckets"]
+          envFrom:
+            - secretRef:
+                name: objectstore-credentials
+          ports:
+            - name: s3
+              containerPort: 7070
+          readinessProbe:
+            tcpSocket:
+              port: s3
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: objectstore
+  namespace: objectstore
+spec:
+  selector:
+    app.kubernetes.io/name: objectstore
+  ports:
+    - name: s3
+      port: 7070
+      targetPort: s3
