@@ -1,0 +1,11 @@
+# Binaires et sorties de build
+/bin/
+/dbaas-agent
+*.test
+coverage.out
+
+# Accès au cluster de démo et fichiers téléchargés par le script
+.kube/
+
+# Journal d'audit local
+audit.jsonl
