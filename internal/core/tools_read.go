@@ -53,10 +53,11 @@ func getQuota(ctx context.Context, s *Service, a Args) (map[string]any, error) {
 
 func listBackups(ctx context.Context, s *Service, a Args) (map[string]any, error) {
 	team, name := a.String("team"), a.String("instance")
-	if _, err := s.instance(ctx, team, name); err != nil {
+	o, err := s.instance(ctx, team, name)
+	if err != nil {
 		return nil, err
 	}
-	list, err := s.backupsOf(ctx, team, name)
+	list, err := s.backupsOf(ctx, team, o)
 	if err != nil {
 		return nil, err
 	}

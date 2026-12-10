@@ -437,10 +437,12 @@ func backupInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 		return nil, refuse(CodeUnsupported, "l'instance « %s » a été créée sans stockage objet : elle ne peut pas être sauvegardée", name)
 	}
 	backupName := fmt.Sprintf("%s-%s-%s", name, s.now().UTC().Format("20060102-150405"), randomSuffix(4))
+	backupLabels := labels(team, name)
+	backupLabels[ArchiveLabel] = archiveOf(o)
 	obj := cluster.Object{
 		"apiVersion": cluster.APIVersion,
 		"kind":       string(cluster.KindBackup),
-		"metadata":   map[string]any{"name": backupName, "labels": labels(team, name)},
+		"metadata":   map[string]any{"name": backupName, "labels": backupLabels},
 		"spec": map[string]any{
 			"cluster": map[string]any{"name": name},
 			"method":  "barmanObjectStore",
@@ -627,7 +629,7 @@ func deleteInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	if err != nil {
 		return nil, err
 	}
-	backups, err := s.backupsOf(ctx, team, name)
+	backups, err := s.backupsOf(ctx, team, o)
 	if err != nil {
 		return nil, err
 	}

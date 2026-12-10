@@ -21,6 +21,10 @@ const (
 	TeamLabel    = "dbaas-agent/team"
 	// InstanceLabel links a Database or a Secret to its instance.
 	InstanceLabel = "dbaas-agent/instance"
+	// ArchiveLabel links a Backup to the archive it was written to. Backup
+	// objects outlive their instance: without it, a new instance would
+	// list the backups of a deleted instance of the same name.
+	ArchiveLabel = "dbaas-agent/archive"
 
 	// BootstrapName is the technical database and role the operator creates
 	// at first start. Teams get their own through create_user and
@@ -281,14 +285,15 @@ func describeDatabases(list []cluster.Object) []any {
 }
 
 // backupsOf returns the Backup objects of one instance, oldest first.
-func (s *Service) backupsOf(ctx context.Context, team, instance string) ([]cluster.Object, error) {
+func (s *Service) backupsOf(ctx context.Context, team string, o cluster.Object) ([]cluster.Object, error) {
+	instance, archive := str(o, "metadata", "name"), archiveOf(o)
 	list, err := s.gw.List(ctx, cluster.KindBackup, Namespace(team))
 	if err != nil {
 		return nil, err
 	}
 	var out []cluster.Object
 	for _, b := range list {
-		if str(b, "spec", "cluster", "name") == instance {
+		if str(b, "spec", "cluster", "name") == instance && str(b, "metadata", "labels", ArchiveLabel) == archive {
 			out = append(out, b)
 		}
 	}

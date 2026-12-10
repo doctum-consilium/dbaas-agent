@@ -335,11 +335,23 @@ func TestSameNameNeverReusesAnArchive(t *testing.T) {
 	w := newWorld(t)
 	w.seed()
 	first := archiveOf(w.get(cluster.KindCluster, "paiement-db"))
+	w.ok("backup_instance", inst())
 	w.confirm(w.plan("delete_instance", inst()).Plan.Token)
 	w.ok("create_instance", map[string]any{"team": "paiement", "instance": "paiement-db", "storage": "5Gi"})
 	second := archiveOf(w.get(cluster.KindCluster, "paiement-db"))
 	if first == second || !strings.HasPrefix(second, "paiement-db-") {
 		t.Fatalf("archives : %q puis %q", first, second)
+	}
+
+	// The Backup object of the first instance is still there. It is not a
+	// backup of the second: listing it would promise a way back that does
+	// not exist.
+	if list := w.ok("list_backups", inst()).Data["backups"].([]any); len(list) != 0 {
+		t.Fatalf("la nouvelle instance liste les sauvegardes de l'ancienne : %+v", list)
+	}
+	plan := w.plan("delete_instance", inst())
+	if plan.Plan.Before["last_backup"] != nil || !strings.Contains(strings.Join(plan.Plan.Warnings, " "), "Aucune sauvegarde terminée") {
+		t.Fatalf("plan de suppression : %+v", plan.Plan)
 	}
 }
 
