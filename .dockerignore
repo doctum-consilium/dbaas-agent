@@ -1,0 +1,10 @@
+.git
+.github
+.kube
+bin
+deploy
+docs
+scripts
+test
+*.md
+audit.jsonl
