@@ -485,11 +485,14 @@ func TestE2E(t *testing.T) {
 		seen := map[string]bool{}
 		for _, e := range entries {
 			m := e.(map[string]any)
-			seen[fmt.Sprintf("%v:%v", m["tool"], m["outcome"])] = true
+			// The journal is the one of the whole service: on a cluster
+			// that already served, it also holds the actions of others.
 			if m["actor"] != "e2e" {
-				t.Errorf("acteur inattendu : %v", m["actor"])
+				continue
 			}
-			if m["tool"] == "delete_instance" && m["outcome"] == "ok" {
+			seen[fmt.Sprintf("%v:%v", m["tool"], m["outcome"])] = true
+			args, _ := m["args"].(map[string]any)
+			if m["tool"] == "delete_instance" && m["outcome"] == "ok" && args["instance"] == instance {
 				before, _ := m["before"].(map[string]any)
 				if m["confirmed"] != true || before["storage"] != "1Gi" || before["replicas"] != float64(2) {
 					t.Errorf("la suppression doit garder l'état d'avant : %v", m)
