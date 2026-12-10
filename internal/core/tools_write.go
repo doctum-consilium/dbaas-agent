@@ -101,6 +101,10 @@ func (s *Service) newCluster(team, name string, z sizing) cluster.Object {
 		// the next instance of the same name: PostgreSQL refuses to write
 		// its journal into an archive that is not empty. Seen on k3d.
 		store := s.objectStore(team, name+"-"+randomSuffix(6))
+		// Without this, PostgreSQL spreads the checkpoint that opens a
+		// backup over several minutes, to spare the disks. A backup asked
+		// by a human, often just before a deletion, should start at once.
+		store["data"] = map[string]any{"immediateCheckpoint": true}
 		_ = unstructured.SetNestedMap(o, map[string]any{
 			"barmanObjectStore": store,
 			"retentionPolicy":   "7d",

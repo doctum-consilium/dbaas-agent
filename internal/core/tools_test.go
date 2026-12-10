@@ -38,6 +38,9 @@ func TestCreateInstanceBuildsTheCluster(t *testing.T) {
 			t.Errorf("%s = %q, attendu %q", path, got, want)
 		}
 	}
+	if immediate, _, _ := unstructured.NestedBool(o, "spec", "backup", "barmanObjectStore", "data", "immediateCheckpoint"); !immediate {
+		t.Error("une sauvegarde doit démarrer sans attendre le prochain checkpoint étalé")
+	}
 	if !managed(o) || str(o, "metadata", "labels", TeamLabel) != "paiement" {
 		t.Error("l'instance doit porter les étiquettes du service")
 	}
