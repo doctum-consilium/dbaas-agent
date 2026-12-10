@@ -304,6 +304,7 @@ func registry() []tool {
 				[]Param{pTeam,
 					{"source_instance", "string", FormatName, true, "Instance dont on restaure les sauvegardes. Elle peut avoir été supprimée."},
 					{"instance", "string", FormatName, true, "Nom de la nouvelle instance."},
+					{"source_archive", "string", FormatName, false, "Nom de l'archive à restaurer. Obligatoire si l'instance d'origine n'existe plus : le plan de suppression le donne, le journal d'audit le garde."},
 					{"storage", "string", FormatQuantity, false, "Taille du disque. Obligatoire si l'instance d'origine n'existe plus."},
 					{"cpu", "string", FormatQuantity, false, "CPU de chaque serveur."},
 					{"memory", "string", FormatQuantity, false, "Mémoire de chaque serveur."},

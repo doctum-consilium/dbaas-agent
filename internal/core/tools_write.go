@@ -96,8 +96,13 @@ func (s *Service) newCluster(team, name string, z sizing) cluster.Object {
 		_ = unstructured.SetNestedField(o, s.opts.PostgresImage, "spec", "imageName")
 	}
 	if s.opts.Backup.Enabled() {
+		// Each instance writes to an archive of its own. Named after the
+		// instance alone, the archive of a deleted instance would block
+		// the next instance of the same name: PostgreSQL refuses to write
+		// its journal into an archive that is not empty. Seen on k3d.
+		store := s.objectStore(team, name+"-"+randomSuffix(6))
 		_ = unstructured.SetNestedMap(o, map[string]any{
-			"barmanObjectStore": s.objectStore(team, ""),
+			"barmanObjectStore": store,
 			"retentionPolicy":   "7d",
 		}, "spec", "backup")
 	}
@@ -474,17 +479,24 @@ func restoreInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	// The source may be gone: restoring is how a deletion is undone.
 	base := sizing{replicas: 1, cpu: resource.MustParse(defaultCPU), memory: resource.MustParse(defaultMemory)}
 	before := map[string]any{"source_exists": false}
+	archive := a.String("source_archive")
 	var warnings []string
 	src, err := s.gw.Get(ctx, cluster.KindCluster, Namespace(team), source)
 	switch {
 	case err == nil:
 		base = sizingOf(src)
 		before = map[string]any{"source_exists": true, "source": describe(src)}
+		if archive == "" {
+			archive = archiveOf(src)
+		}
 	case errors.Is(err, cluster.ErrNotFound):
 		if !a.Has("storage") {
 			return nil, refuse(CodeInvalidArguments, "l'instance d'origine « %s » n'existe plus : précisez « storage », au moins égal à son ancien disque", source)
 		}
-		warnings = append(warnings, fmt.Sprintf("L'instance d'origine « %s » n'existe plus. La restauration réussira seulement si une sauvegarde de ce nom existe dans le stockage objet.", source))
+		if archive == "" {
+			return nil, refuse(CodeInvalidArguments, "l'instance d'origine « %s » n'existe plus : précisez « source_archive », le nom de son archive, donné par le plan de suppression et gardé dans le journal d'audit", source)
+		}
+		warnings = append(warnings, fmt.Sprintf("L'instance d'origine « %s » n'existe plus. La restauration réussira seulement si l'archive « %s » contient une sauvegarde terminée.", source, archive))
 	default:
 		return nil, err
 	}
@@ -510,7 +522,7 @@ func restoreInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	}
 	_ = unstructured.SetNestedMap(o, map[string]any{"recovery": recovery}, "spec", "bootstrap")
 	_ = unstructured.SetNestedSlice(o, []any{
-		map[string]any{"name": source, "barmanObjectStore": s.objectStore(team, source)},
+		map[string]any{"name": source, "barmanObjectStore": s.objectStore(team, archive)},
 	}, "spec", "externalClusters")
 
 	warnings = append(warnings,
@@ -518,6 +530,7 @@ func restoreInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 		"Les utilisateurs restaurés gardent leur mot de passe d'origine. Recréez-les avec create_user pour obtenir un Secret rattaché à la nouvelle instance.")
 	after := z.asMap()
 	after["restored_from"] = source
+	after["source_archive"] = archive
 	if t := a.String("target_time"); t != "" {
 		after["target_time"] = t
 	}
@@ -628,7 +641,7 @@ func deleteInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 		warnings = append(warnings, "Aucune sauvegarde terminée. Avant de confirmer, lancez backup_instance et attendez la phase « completed » dans list_backups : sans elle, la suppression est définitive.")
 	default:
 		before["last_backup"] = last
-		warnings = append(warnings, fmt.Sprintf("Dernière sauvegarde terminée : « %s ». Pour ne rien perdre depuis, lancez backup_instance et attendez sa fin avant de confirmer. Retour arrière : restore_instance avec source_instance=%s.", last, name))
+		warnings = append(warnings, fmt.Sprintf("Dernière sauvegarde terminée : « %s ». Pour ne rien perdre depuis, lancez backup_instance et attendez sa fin avant de confirmer. Retour arrière : restore_instance avec source_instance=%s et source_archive=%s.", last, name, archiveOf(o)))
 	}
 
 	return &action{
@@ -652,7 +665,11 @@ func deleteInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 					return nil, err
 				}
 			}
-			return map[string]any{"instance": name, "team": team, "deleted": true}, nil
+			out := map[string]any{"instance": name, "team": team, "deleted": true}
+			if storeConfigured {
+				out["archive"] = archiveOf(o)
+			}
+			return out, nil
 		},
 	}, nil
 }

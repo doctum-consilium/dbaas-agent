@@ -272,8 +272,13 @@ func TestBackupAndRestore(t *testing.T) {
 	}
 	ext, _, _ := unstructured.NestedSlice(o, "spec", "externalClusters")
 	origin := ext[0].(map[string]any)
-	if origin["name"] != "paiement-db" || str(origin, "barmanObjectStore", "serverName") != "paiement-db" {
+	source := w.get(cluster.KindCluster, "paiement-db")
+	if origin["name"] != "paiement-db" || str(origin, "barmanObjectStore", "serverName") != archiveOf(source) {
 		t.Fatalf("externalClusters : %+v", ext)
+	}
+	// The copy writes to its own archive: never into the one it reads.
+	if own := archiveOf(o); !strings.HasPrefix(own, "copie-") || own == archiveOf(source) {
+		t.Fatalf("archive de la copie : %q", own)
 	}
 	if _, found, _ := unstructured.NestedMap(o, "spec", "bootstrap", "initdb"); found {
 		t.Fatal("une restauration ne doit pas réinitialiser la base")
@@ -287,22 +292,51 @@ func TestRestoreIsHowADeletionIsUndone(t *testing.T) {
 	w := newWorld(t)
 	w.seed()
 	w.ok("backup_instance", inst())
-	w.confirm(w.plan("delete_instance", inst()).Plan.Token)
+	del := w.plan("delete_instance", inst())
+	archive, _ := del.Plan.Before["archive"].(string)
+	if !strings.HasPrefix(archive, "paiement-db-") || !strings.Contains(strings.Join(del.Plan.Warnings, " "), "source_archive="+archive) {
+		t.Fatalf("le plan de suppression doit nommer l'archive : %+v", del.Plan)
+	}
+	if got := w.confirm(del.Plan.Token).Data["archive"]; got != archive {
+		t.Fatalf("la réponse de suppression doit nommer l'archive : %v", got)
+	}
 	if w.exists(cluster.KindCluster, "paiement-db") || w.exists(cluster.KindDatabase, "paiement-db-shop") || w.fake.SecretCount("team-paiement") != 0 {
 		t.Fatal("la suppression doit emporter l'instance, ses bases et ses Secrets")
 	}
 
-	// The source is gone: the size must be given, and the plan says so.
+	// The source is gone: its size and its archive must be given, and the
+	// plan says so.
 	args := map[string]any{"team": "paiement", "source_instance": "paiement-db", "instance": "paiement-db-2"}
 	w.refused(CodeInvalidArguments, "restore_instance", args)
 	args["storage"] = "5Gi"
+	w.refused(CodeInvalidArguments, "restore_instance", args)
+	args["source_archive"] = archive
 	plan := w.plan("restore_instance", args)
 	if plan.Plan.Before["source_exists"] != false || !strings.Contains(strings.Join(plan.Plan.Warnings, " "), "n'existe plus") {
 		t.Fatalf("plan : %+v", plan.Plan)
 	}
 	w.confirm(plan.Plan.Token)
-	if got := str(w.get(cluster.KindCluster, "paiement-db-2"), "spec", "bootstrap", "recovery", "source"); got != "paiement-db" {
+	restored := w.get(cluster.KindCluster, "paiement-db-2")
+	if got := str(restored, "spec", "bootstrap", "recovery", "source"); got != "paiement-db" {
 		t.Fatalf("source de restauration : %q", got)
+	}
+	ext, _, _ := unstructured.NestedSlice(restored, "spec", "externalClusters")
+	if got := str(ext[0].(map[string]any), "barmanObjectStore", "serverName"); got != archive {
+		t.Fatalf("archive lue : %q, attendu %q", got, archive)
+	}
+}
+
+// A deleted instance leaves its archive behind. The next instance of the
+// same name must not write into it: PostgreSQL would refuse to archive.
+func TestSameNameNeverReusesAnArchive(t *testing.T) {
+	w := newWorld(t)
+	w.seed()
+	first := archiveOf(w.get(cluster.KindCluster, "paiement-db"))
+	w.confirm(w.plan("delete_instance", inst()).Plan.Token)
+	w.ok("create_instance", map[string]any{"team": "paiement", "instance": "paiement-db", "storage": "5Gi"})
+	second := archiveOf(w.get(cluster.KindCluster, "paiement-db"))
+	if first == second || !strings.HasPrefix(second, "paiement-db-") {
+		t.Fatalf("archives : %q puis %q", first, second)
 	}
 }
 

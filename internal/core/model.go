@@ -111,9 +111,21 @@ func describe(o cluster.Object) map[string]any {
 	out["ready"] = phase == phaseHealthy && ready == z.replicas
 	out["phase"] = phase
 	out["backups_enabled"] = backups
+	if backups {
+		out["archive"] = archiveOf(o)
+	}
 	out["host"] = fmt.Sprintf("%s-rw.%s.svc", name, ns)
 	out["port"] = int64(5432)
 	return out
+}
+
+// archiveOf returns the name of the archive an instance writes its backups
+// and its journal to, in the object store.
+func archiveOf(o cluster.Object) string {
+	if name := str(o, "spec", "backup", "barmanObjectStore", "serverName"); name != "" {
+		return name
+	}
+	return str(o, "metadata", "name")
 }
 
 func managed(o cluster.Object) bool {
