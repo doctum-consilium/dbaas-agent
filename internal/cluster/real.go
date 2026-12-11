@@ -3,6 +3,9 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"os"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -69,6 +72,32 @@ func (o RealOptions) apply(cfg *rest.Config) {
 	cfg.QPS = o.QPS
 	cfg.Burst = o.Burst
 	cfg.UserAgent = "dbaas-agent"
+	cfg.WarningHandler = &warnings{log: slog.New(slog.NewJSONHandler(os.Stderr, nil)), seen: map[string]bool{}}
+}
+
+// warnings writes the warnings of the API server as JSON lines, like the
+// rest of the service's log, and each distinct one only once: the client's
+// default handler writes plain text, on every call.
+type warnings struct {
+	log  *slog.Logger
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+// maxWarnings bounds the memory of what was already written.
+const maxWarnings = 100
+
+func (w *warnings) HandleWarningHeader(code int, _ string, text string) {
+	if code != 299 || text == "" {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.seen[text] || len(w.seen) >= maxWarnings {
+		return
+	}
+	w.seen[text] = true
+	w.log.Warn("avertissement de l'API Kubernetes", "texte", text)
 }
 
 // NewReal builds a client from the pod's ServiceAccount when running in a

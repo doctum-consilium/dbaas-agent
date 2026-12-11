@@ -1,9 +1,12 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -274,5 +277,31 @@ func TestRealReadsTheGuardOfANamespaceByName(t *testing.T) {
 		if (action.GetResource().Resource == "resourcequotas" || action.GetResource().Resource == "limitranges") && action.GetVerb() != "get" && action.GetVerb() != "create" {
 			t.Fatalf("appel inattendu : %v", action)
 		}
+	}
+}
+
+func TestAPIWarningsAreJSONAndWrittenOnce(t *testing.T) {
+	var out bytes.Buffer
+	w := &warnings{log: slog.New(slog.NewJSONHandler(&out, nil)), seen: map[string]bool{}}
+	for range 3 {
+		w.HandleWarningHeader(299, "-", "champ déprécié")
+	}
+	w.HandleWarningHeader(199, "-", "autre code")
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("une seule ligne attendue, obtenu %d : %s", len(lines), out.String())
+	}
+	var line map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+		t.Fatalf("la ligne n'est pas du JSON : %v", err)
+	}
+	if line["texte"] != "champ déprécié" {
+		t.Fatalf("texte : %v", line["texte"])
+	}
+
+	cfg := &rest.Config{}
+	RealOptions{}.withDefaults().apply(cfg)
+	if _, ok := cfg.WarningHandler.(*warnings); !ok {
+		t.Fatalf("le client garde le gestionnaire d'avertissements par défaut : %T", cfg.WarningHandler)
 	}
 }
