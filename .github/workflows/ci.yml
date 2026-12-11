@@ -29,6 +29,29 @@ jobs:
         run: |
           kubectl kustomize deploy/kustomize/base > /dev/null
           kubectl kustomize deploy/kustomize/overlays/k3d > /dev/null
+          kubectl kustomize deploy/kustomize/overlays/production-example > /dev/null
+
+  securite:
+    name: Failles connues, image et inventaire
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Failles connues dans le code appelé (govulncheck)
+        run: make vuln
+      - name: Construire l'image
+        run: make image
+      - name: Failles HIGH et CRITICAL corrigeables dans l'image (Trivy)
+        run: make scan
+      - name: Inventaire des composants de l'image (SBOM CycloneDX)
+        run: make sbom
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cdx.json
 
   e2e:
     name: Bout en bout sur k3d
