@@ -41,6 +41,13 @@ spec:
         - name: create-bucket
           image: versity/versitygw:v1.12.0
           command: ["mkdir", "-p", "/data/buckets/dbaas-backups", "/data/meta"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -67,6 +74,7 @@ spec:
               cpu: 20m
               memory: 64Mi
             limits:
+              cpu: 500m
               memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false

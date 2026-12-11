@@ -1,37 +1,19 @@
-# Une équipe = un namespace team-<nom> + un RoleBinding.
-# C'est l'administrateur de la plateforme qui les pose, pas le service :
-# le service n'a pas le droit de créer un namespace ni un RoleBinding.
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: team-paiement
-  labels:
-    dbaas-agent/team: paiement
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: dbaas-agent
-  namespace: team-paiement
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: dbaas-agent-team
-subjects:
-  - kind: ServiceAccount
-    name: dbaas-agent
-    namespace: dbaas-agent
+# Rendu par « dbaas-agent teams » à partir du fichier de quotas et des
+# plafonds INSTANCE_MAX_*. Ne pas modifier à la main : changer le quota,
+# puis rendre et appliquer de nouveau.
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: team-data
   labels:
     dbaas-agent/team: data
+  name: team-data
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
+  labels:
+    dbaas-agent/team: data
   name: dbaas-agent
   namespace: team-data
 roleRef:
@@ -39,6 +21,103 @@ roleRef:
   kind: ClusterRole
   name: dbaas-agent-team
 subjects:
-  - kind: ServiceAccount
-    name: dbaas-agent
-    namespace: dbaas-agent
+- kind: ServiceAccount
+  name: dbaas-agent
+  namespace: dbaas-agent
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  labels:
+    dbaas-agent/team: data
+  name: dbaas-agent
+  namespace: team-data
+spec:
+  hard:
+    count/clusters.postgresql.cnpg.io: "1"
+    limits.cpu: "2"
+    limits.memory: 2Gi
+    requests.storage: 2Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  labels:
+    dbaas-agent/team: data
+  name: dbaas-agent
+  namespace: team-data
+spec:
+  limits:
+  - default:
+      cpu: 250m
+      memory: 256Mi
+    defaultRequest:
+      cpu: 25m
+      memory: 64Mi
+    max:
+      cpu: "1"
+      memory: 1Gi
+    type: Container
+  - max:
+      storage: 5Gi
+    type: PersistentVolumeClaim
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    dbaas-agent/team: paiement
+  name: team-paiement
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    dbaas-agent/team: paiement
+  name: dbaas-agent
+  namespace: team-paiement
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dbaas-agent-team
+subjects:
+- kind: ServiceAccount
+  name: dbaas-agent
+  namespace: dbaas-agent
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  labels:
+    dbaas-agent/team: paiement
+  name: dbaas-agent
+  namespace: team-paiement
+spec:
+  hard:
+    count/clusters.postgresql.cnpg.io: "2"
+    limits.cpu: "2"
+    limits.memory: 2Gi
+    requests.storage: 12Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  labels:
+    dbaas-agent/team: paiement
+  name: dbaas-agent
+  namespace: team-paiement
+spec:
+  limits:
+  - default:
+      cpu: 250m
+      memory: 256Mi
+    defaultRequest:
+      cpu: 25m
+      memory: 64Mi
+    max:
+      cpu: "1"
+      memory: 1Gi
+    type: Container
+  - max:
+      storage: 5Gi
+    type: PersistentVolumeClaim
