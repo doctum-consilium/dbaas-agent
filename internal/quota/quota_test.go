@@ -108,3 +108,78 @@ func TestAddAndSub(t *testing.T) {
 		t.Fatalf("différence : %v", back.Map())
 	}
 }
+
+func TestTeamMembersBindUsersToTeams(t *testing.T) {
+	c, err := Parse([]byte(`
+defaults: {instances: 1, storage: 1Gi, cpu: "1", memory: 1Gi}
+teams: {paiement: {}, data: {}}
+team_members:
+  Alice@Example.org: [paiement]
+  ops@example.org: ["*"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c2 := range []struct {
+		user, team string
+		want       bool
+	}{
+		{"alice@example.org", "paiement", true},
+		{"ALICE@example.org", "paiement", true},
+		{"alice@example.org", "data", false},
+		{"alice@example.org", AllTeams, false},
+		{"ops@example.org", "data", true},
+		{"ops@example.org", AllTeams, true},
+		{"inconnu@example.org", "paiement", false},
+		{"", "paiement", false},
+	} {
+		if got := c.Allows(c2.user, c2.team); got != c2.want {
+			t.Errorf("Allows(%q, %q) = %v", c2.user, c2.team, got)
+		}
+	}
+}
+
+func TestWithoutTeamMembersNobodyIsRestricted(t *testing.T) {
+	c, err := Parse([]byte(`{defaults: {instances: 1, storage: 1Gi, cpu: "1", memory: 1Gi}, teams: {paiement: {}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Restricted() || !c.Allows("n'importe qui", "paiement") {
+		t.Fatal("sans team_members, aucune restriction")
+	}
+}
+
+func TestTeamMembersMustNameDeclaredTeams(t *testing.T) {
+	for name, doc := range map[string]string{
+		"équipe inconnue": `{defaults: {instances: 1, storage: 1Gi, cpu: "1", memory: 1Gi}, teams: {a: {}}, team_members: {x: [b]}}`,
+		"sans équipe":     `{defaults: {instances: 1, storage: 1Gi, cpu: "1", memory: 1Gi}, teams: {a: {}}, team_members: {x: []}}`,
+		"doublon":         `{defaults: {instances: 1, storage: 1Gi, cpu: "1", memory: 1Gi}, teams: {a: {}}, team_members: {x: [a], X: [a]}}`,
+	} {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("%s : aurait dû être refusé", name)
+		}
+	}
+}
+
+func TestHardIsTheKubernetesFaceOfTheQuota(t *testing.T) {
+	c, err := Parse([]byte(`{defaults: {instances: 2, storage: 20Gi, cpu: "2", memory: 4Gi}, teams: {a: {}, b: {instances: 1, cpu: 500m}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hard, err := c.Hard("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"limits.cpu": "500m", "limits.memory": "4Gi", "requests.storage": "20Gi", "count/clusters.postgresql.cnpg.io": "1"}
+	for k, v := range want {
+		if hard[k] != v {
+			t.Errorf("%s = %q, attendu %q", k, hard[k], v)
+		}
+	}
+	if len(hard) != len(want) {
+		t.Errorf("clés inattendues : %v", hard)
+	}
+	if _, err := c.Hard("inconnue"); err == nil {
+		t.Error("équipe inconnue")
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
@@ -27,7 +28,13 @@ type Config struct {
 	// Defaults fills the fields a team leaves empty.
 	Defaults Limits            `json:"defaults"`
 	Teams    map[string]Limits `json:"teams"`
+	// TeamMembers maps a user to the teams they may act for. "*" means
+	// every team. Empty: the service does not restrict users to teams.
+	TeamMembers map[string][]string `json:"team_members"`
 }
+
+// AllTeams is the wildcard of TeamMembers.
+const AllTeams = "*"
 
 // Usage is a consumption, current or requested.
 type Usage struct {
@@ -115,7 +122,65 @@ func Parse(raw []byte) (*Config, error) {
 			return nil, err
 		}
 	}
+	members := make(map[string][]string, len(c.TeamMembers))
+	for user, teams := range c.TeamMembers {
+		key := strings.ToLower(strings.TrimSpace(user))
+		if key == "" || len(teams) == 0 {
+			return nil, fmt.Errorf("quotas invalides : team_members, utilisateur « %s » sans nom ou sans équipe", user)
+		}
+		if _, twice := members[key]; twice {
+			return nil, fmt.Errorf("quotas invalides : team_members, utilisateur « %s » déclaré deux fois", key)
+		}
+		for _, team := range teams {
+			if team != AllTeams && !c.Has(team) {
+				return nil, fmt.Errorf("quotas invalides : team_members, « %s » cite l'équipe non déclarée « %s »", user, team)
+			}
+		}
+		members[key] = teams
+	}
+	c.TeamMembers = members
 	return &c, nil
+}
+
+// Restricted tells whether users are bound to teams.
+func (c *Config) Restricted() bool { return len(c.TeamMembers) > 0 }
+
+// Allows tells whether the user may act for the team. Pass AllTeams to ask
+// whether the user may act across teams. Without team_members, everyone may.
+func (c *Config) Allows(user, team string) bool {
+	if !c.Restricted() {
+		return true
+	}
+	for _, t := range c.TeamMembers[strings.ToLower(strings.TrimSpace(user))] {
+		if t == AllTeams || t == team {
+			return true
+		}
+	}
+	return false
+}
+
+// Kubernetes names of the limits a team namespace must carry.
+const (
+	HardCPU       = "limits.cpu"
+	HardMemory    = "limits.memory"
+	HardStorage   = "requests.storage"
+	HardInstances = "count/clusters.postgresql.cnpg.io"
+)
+
+// Hard renders the limits of a team as the "hard" section of a Kubernetes
+// ResourceQuota. With it in the team namespace, the limit holds even
+// against someone who goes around the service.
+func (c *Config) Hard(team string) (map[string]string, error) {
+	l, err := c.LimitsOf(team)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		HardCPU:       l.CPU.String(),
+		HardMemory:    l.Memory.String(),
+		HardStorage:   l.Storage.String(),
+		HardInstances: fmt.Sprint(l.Instances),
+	}, nil
 }
 
 // TeamNames returns the declared teams, sorted.
