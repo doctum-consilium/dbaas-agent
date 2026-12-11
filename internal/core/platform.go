@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"github.com/doctum-consilium/dbaas-agent/internal/cluster"
 	"github.com/doctum-consilium/dbaas-agent/internal/quota"
@@ -334,4 +336,26 @@ func TeamObjects(quotas *quota.Config, p Platform, team, serviceNamespace string
 			}},
 		},
 	}, nil
+}
+
+// WriteTeamManifest writes the objects of the given teams as one YAML
+// stream, ready for kubectl apply.
+func WriteTeamManifest(out io.Writer, quotas *quota.Config, p Platform, teams []string, serviceNamespace string) error {
+	fmt.Fprintln(out, "# Rendu par « dbaas-agent teams » à partir du fichier de quotas et des")
+	fmt.Fprintln(out, "# plafonds INSTANCE_MAX_*. Ne pas modifier à la main : changer le quota,")
+	fmt.Fprintln(out, "# puis rendre et appliquer de nouveau.")
+	for _, team := range teams {
+		objects, err := TeamObjects(quotas, p, team, serviceNamespace)
+		if err != nil {
+			return err
+		}
+		for _, o := range objects {
+			raw, err := yaml.Marshal(o)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "---\n%s", raw)
+		}
+	}
+	return nil
 }

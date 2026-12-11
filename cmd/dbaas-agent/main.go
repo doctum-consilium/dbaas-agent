@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -28,8 +29,13 @@ import (
 	"github.com/doctum-consilium/dbaas-agent/internal/quota"
 )
 
-// version is set at build time with -ldflags "-X main.version=...".
-var version = "dev"
+// version, commit and date are set at build time:
+// -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
+var (
+	version = "dev"
+	commit  = "inconnu"
+	date    = "inconnue"
+)
 
 const usage = `dbaas-agent : des bases PostgreSQL en libre-service sur Kubernetes.
 
@@ -37,7 +43,9 @@ Commandes :
   serve   lance l'API HTTP et le serveur MCP (--transport http|stdio)
   ask     transforme une demande en plan, puis demande votre accord (--yes : accord donné d'avance)
   demo    joue un scénario complet sur un faux cluster, sans rien installer
-  version affiche la version
+  teams   écrit le manifeste que l'administrateur applique pour chaque équipe :
+          namespace, RoleBinding, ResourceQuota et LimitRange dérivés des quotas
+  version affiche la version, le commit et la date de construction
 
 Exemples :
   dbaas-agent demo
@@ -61,8 +69,10 @@ func main() {
 		err = ask(ctx, os.Args[2:])
 	case "demo":
 		err = demo(ctx, os.Stdout)
+	case "teams":
+		err = teams(os.Args[2:], os.Stdout)
 	case "version":
-		fmt.Println(version)
+		fmt.Printf("%s (commit %s, construit le %s)\n", version, commit, date)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -116,7 +126,33 @@ func build(cfg *config.Config) (*core.Service, *metrics.Metrics, error) {
 		return nil, nil, err
 	}
 	m.Watch(svc)
+	m.SetBuild(version, commit)
 	return svc, m, nil
+}
+
+// teams writes the manifest of every team: what the administrator of the
+// platform applies, since the service has no right to create a namespace
+// nor to write a ResourceQuota.
+func teams(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("teams", flag.ContinueOnError)
+	serviceNamespace := fs.String("service-namespace", "dbaas-agent", "namespace où tourne le service")
+	only := fs.String("team", "", "ne rendre que cette équipe")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	quotas, err := quota.Load(cfg.QuotasFile)
+	if err != nil {
+		return err
+	}
+	names := quotas.TeamNames()
+	if *only != "" {
+		names = []string{*only}
+	}
+	return core.WriteTeamManifest(out, quotas, cfg.Platform, names, *serviceNamespace)
 }
 
 func serve(ctx context.Context, args []string) error {
@@ -134,6 +170,9 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if quotas := svc.Restricted(); quotas && cfg.TrustedUserHeader == "" {
+		log.Warn("team_members est posé sans TRUSTED_USER_HEADER : l'identité est déclarée par X-Actor, pas prouvée")
+	}
 
 	if *transport == "stdio" {
 		server := mcpserver.New(svc, mcpserver.Options{Version: version, Actor: "client-mcp", ExposeConfirm: cfg.MCPExposeConfirm})
@@ -143,23 +182,58 @@ func serve(ctx context.Context, args []string) error {
 		return fmt.Errorf("transport inconnu : %s", *transport)
 	}
 
-	mcpHandler := mcpserver.HTTPHandler(mcpserver.New(svc, mcpserver.Options{Version: version, Actor: "client-mcp", ExposeConfirm: cfg.MCPExposeConfirm}))
-	server := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           httpapi.New(svc, httpapi.Options{Token: cfg.APIToken, Metrics: m.Handler(), MCP: mcpHandler}),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdown)
-	}()
-	log.Info("service démarré", "addr", cfg.Addr, "kube_mode", cfg.KubeMode, "dry_run", cfg.DryRun,
-		"backups", cfg.BackupDestinationPath != "", "tools", len(svc.Tools()), "version", version)
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	mcpHandler := mcpserver.HTTPHandler(svc, mcpserver.Options{Version: version, Actor: "client-mcp", ExposeConfirm: cfg.MCPExposeConfirm})
+	handler := httpapi.New(svc, httpapi.Options{
+		Token:         cfg.APIToken,
+		Identity:      httpapi.Identity{TrustedHeader: cfg.TrustedUserHeader, Required: cfg.RequireUser},
+		MaxBodyBytes:  cfg.MaxRequestBytes,
+		RatePerMinute: cfg.RatePerMinute,
+		RateBurst:     cfg.RateBurst,
+		Ready:         svc.Ready,
+		Build:         httpapi.Build{Version: version, Commit: commit, Date: date},
+		Log:           log,
+		Observer:      m,
+		Metrics:       m.Handler(),
+		MCP:           mcpHandler,
+	})
+	listener, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
 		return err
 	}
+	log.Info("service démarré", "addr", listener.Addr().String(), "kube_mode", cfg.KubeMode, "dry_run", cfg.DryRun,
+		"backups", svc.BackupsEnabled(), "tools", len(svc.Tools()), "version", version, "commit", commit,
+		"trusted_user_header", cfg.TrustedUserHeader, "require_user", cfg.RequireUser)
+	return run(ctx, listener, handler, cfg.ShutdownGrace, log)
+}
+
+// run serves until the context ends (SIGTERM, Ctrl-C), then stops cleanly:
+// no new connection, and the requests in flight get grace to finish.
+func run(ctx context.Context, listener net.Listener, handler http.Handler, grace time.Duration, log *slog.Logger) error {
+	server := &http.Server{
+		Handler: handler,
+		// Bounds on a connection: a slow or silent client cannot hold one.
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      90 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+	stopped := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		log.Info("arrêt demandé : les requêtes en cours se terminent", "grace_seconds", grace.Seconds())
+		shutdown, cancel := context.WithTimeout(context.Background(), grace)
+		defer cancel()
+		stopped <- server.Shutdown(shutdown)
+	}()
+	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	if err := <-stopped; err != nil {
+		log.Warn("arrêt forcé : des requêtes n'ont pas fini à temps", "error", err.Error())
+		return server.Close()
+	}
+	log.Info("service arrêté proprement")
 	return nil
 }
 
