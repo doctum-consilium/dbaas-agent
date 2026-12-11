@@ -76,9 +76,18 @@ func failure(err error) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
 }
 
-// HTTPHandler serves the MCP server over streamable HTTP.
-func HTTPHandler(server *mcp.Server) http.Handler {
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true})
+// HTTPHandler serves the allowlist over streamable HTTP. Each request gets
+// a server that acts in the name of the user the HTTP layer identified:
+// the audit log and the check of team membership see the same person as
+// on the REST API. Without identity, the calls are signed opts.Actor.
+func HTTPHandler(svc Caller, opts Options) http.Handler {
+	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		o := opts
+		if user := core.ActorOf(r.Context()); user != core.Anonymous {
+			o.Actor = user
+		}
+		return New(svc, o)
+	}, &mcp.StreamableHTTPOptions{Stateless: true})
 }
 
 // ServeStdio serves the MCP server on standard input and output.
