@@ -10,7 +10,12 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 IMAGE   ?= dbaas-agent:dev
 
-.PHONY: check fmt vet lint test vuln build image teams demo up e2e down
+# Trivy, épinglé, lancé depuis son image : rien à installer.
+TRIVY_IMAGE := aquasec/trivy:0.58.1
+# Sa base de failles est gardée dans un volume Docker, pas sur le disque du poste.
+TRIVY := docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v dbaas-agent-trivy:/root/.cache/trivy $(TRIVY_IMAGE)
+
+.PHONY: check fmt vet lint test vuln build image scan sbom teams demo up e2e down
 
 # Tout ce que la CI vérifie hors cluster.
 check: fmt vet lint test
@@ -39,6 +44,14 @@ build:
 
 image:
 	docker build -t $(IMAGE) --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) .
+
+# Échoue si l'image porte une faille HIGH ou CRITICAL qui a un correctif.
+scan:
+	$(TRIVY) image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress $(IMAGE)
+
+# Inventaire des composants de l'image, au format CycloneDX.
+sbom:
+	$(TRIVY) image --format cyclonedx --quiet $(IMAGE) > sbom.cdx.json
 
 # Réécrit les teams.yaml des overlays à partir de leurs quotas et plafonds.
 teams:
