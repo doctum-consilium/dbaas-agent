@@ -26,10 +26,20 @@ const (
 	CodeNotManaged       = "non_gere"
 	CodeInUse            = "encore_utilise"
 	CodeUnsupported      = "non_disponible"
-	CodeTokenInvalid     = "jeton_invalide"
-	CodeTokenExpired     = "jeton_expire"
-	CodeClusterRefused   = "refus_du_cluster"
-	CodeInternal         = "erreur_interne"
+	// CodeNotConfigured: the tool exists but this installation was set up
+	// without what it needs (an object store for backups).
+	CodeNotConfigured = "non_configure"
+	// CodeLimitExceeded: over the limits of one instance, set by the
+	// administrator of the platform.
+	CodeLimitExceeded = "plafond_depasse"
+	// CodeNamespaceNotReady: the team namespace has no ResourceQuota.
+	CodeNamespaceNotReady = "namespace_non_prepare"
+	// CodeForbiddenTeam: the user is not a member of the team.
+	CodeForbiddenTeam  = "equipe_interdite"
+	CodeTokenInvalid   = "jeton_invalide"
+	CodeTokenExpired   = "jeton_expire"
+	CodeClusterRefused = "refus_du_cluster"
+	CodeInternal       = "erreur_interne"
 )
 
 // Error is a refusal with a stable code and a message for a human.
@@ -131,10 +141,10 @@ type Options struct {
 	Backup          BackupConfig
 	// PostgresImage overrides the operator's default image when set.
 	PostgresImage string
-	// StorageClass is used for new instances. Empty: the cluster default.
-	StorageClass string
-	Observer     Observer
-	Now          func() time.Time
+	// Platform is where instances run and how big they may get.
+	Platform Platform
+	Observer Observer
+	Now      func() time.Time
 }
 
 // Service runs tools against a cluster, behind the guardrails.
@@ -169,6 +179,10 @@ func New(gw cluster.Gateway, opts Options) (*Service, error) {
 	if opts.Observer == nil {
 		opts.Observer = noObserver{}
 	}
+	opts.Platform = opts.Platform.withDefaults()
+	if err := opts.Platform.Validate(); err != nil {
+		return nil, err
+	}
 	s := &Service{
 		gw:       gw,
 		opts:     opts,
@@ -185,11 +199,48 @@ func New(gw cluster.Gateway, opts Options) (*Service, error) {
 	return s, nil
 }
 
-// Tools returns the allowlist, in a stable order.
+// NotConfigured is what a backup tool answers on an installation without
+// an object store.
+const NotConfigured = "non configuré sur cette installation"
+
+// Tools returns the allowlist, in a stable order. A tool this installation
+// cannot serve stays in the list, marked: a client sees why it is refused.
 func (s *Service) Tools() []ToolSpec {
 	out := make([]ToolSpec, 0, len(s.tools))
 	for _, t := range s.tools {
-		out = append(out, t.ToolSpec)
+		spec := t.ToolSpec
+		if t.needsBackups && !s.opts.Backup.Enabled() {
+			spec.Unavailable = NotConfigured + " : aucun stockage objet"
+			spec.Description = "[" + NotConfigured + "] " + spec.Description
+		}
+		out = append(out, spec)
+	}
+	return out
+}
+
+// BackupsEnabled tells whether an object store is configured.
+func (s *Service) BackupsEnabled() bool { return s.opts.Backup.Enabled() }
+
+// Ready tells whether the service can do its work: the Kubernetes API
+// answers and serves the CloudNativePG resources.
+func (s *Service) Ready(ctx context.Context) error {
+	ok, err := s.gw.Supports(ctx, cluster.KindCluster)
+	if err != nil {
+		return fmt.Errorf("API Kubernetes injoignable : %w", err)
+	}
+	if !ok {
+		return errors.New("les CRD de CloudNativePG ne sont pas installées")
+	}
+	return nil
+}
+
+// Limits returns the limits of each declared team, for the metrics.
+func (s *Service) Limits() []TeamUsage {
+	var out []TeamUsage
+	for _, team := range s.opts.Quotas.TeamNames() {
+		if l, err := s.opts.Quotas.LimitsOf(team); err == nil {
+			out = append(out, TeamUsage{team, l})
+		}
 	}
 	return out
 }
@@ -206,6 +257,9 @@ type actorKey struct{}
 func WithActor(ctx context.Context, actor string) context.Context {
 	return context.WithValue(ctx, actorKey{}, actor)
 }
+
+// ActorOf returns who is calling, "anonyme" when nobody said.
+func ActorOf(ctx context.Context) string { return actorOf(ctx) }
 
 func actorOf(ctx context.Context) string {
 	if a, ok := ctx.Value(actorKey{}).(string); ok && a != "" {
@@ -276,8 +330,25 @@ func (s *Service) dispatch(ctx context.Context, name string, raw map[string]any,
 		entry.Team = args.String("team")
 	}
 
-	if team := args.String("team"); team != "" && !s.opts.Quotas.Has(team) {
+	team := args.String("team")
+	if team != "" && !s.opts.Quotas.Has(team) {
 		return nil, refuse(CodeUnknownTeam, "l'équipe « %s » n'est pas déclarée dans les quotas", team)
+	}
+	// A user acts only for their teams. A confirmation is checked against
+	// the team of the stored action, not against what the caller says.
+	if q := s.opts.Quotas; q.Restricted() {
+		actor := actorOf(ctx)
+		switch {
+		case team != "" && !q.Allows(actor, team):
+			return nil, refuse(CodeForbiddenTeam, "« %s » n'est pas membre de l'équipe « %s »", actor, team)
+		case team == "" && !q.Allows(actor, quota.AllTeams):
+			return nil, refuse(CodeForbiddenTeam, "« %s » n'agit que pour ses équipes : précisez « team »", actor)
+		}
+	}
+	if t.needsBackups {
+		if err := s.requireBackups(); err != nil {
+			return nil, err
+		}
 	}
 
 	if t.read != nil {

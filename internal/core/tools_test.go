@@ -12,7 +12,7 @@ import (
 )
 
 func TestCreateInstanceBuildsTheCluster(t *testing.T) {
-	w := newWorld(t, func(o *Options) { o.StorageClass = "standard"; o.PostgresImage = "example.org/postgresql:17" })
+	w := newWorld(t, func(o *Options) { o.Platform.StorageClass = "standard"; o.PostgresImage = "example.org/postgresql:17" })
 	res := w.ok("create_instance", inst("storage", "5Gi", "cpu", "1", "memory", "1Gi", "replicas", 2))
 	if res.Data["ready"] != true || res.Data["host"] != "paiement-db-rw.team-paiement.svc" {
 		t.Fatalf("réponse : %+v", res.Data)
@@ -45,7 +45,7 @@ func TestCreateInstanceBuildsTheCluster(t *testing.T) {
 		t.Error("l'instance doit porter les étiquettes du service")
 	}
 	w.refused(CodeAlreadyExists, "create_instance", inst("storage", "1Gi"))
-	w.refused(CodeInvalidArguments, "create_instance", map[string]any{"team": "paiement", "instance": "x", "storage": "1Gi", "replicas": 9})
+	w.refused(CodeInvalidArguments, "create_instance", map[string]any{"team": "paiement", "instance": "x", "storage": "1Gi", "replicas": 0})
 }
 
 func TestCreateInstanceWithoutObjectStoreHasNoBackupSection(t *testing.T) {
@@ -57,11 +57,37 @@ func TestCreateInstanceWithoutObjectStoreHasNoBackupSection(t *testing.T) {
 	if _, found, _ := unstructured.NestedMap(w.get(cluster.KindCluster, "paiement-db"), "spec", "backup"); found {
 		t.Fatal("section backup inattendue")
 	}
-	w.refused(CodeUnsupported, "backup_instance", inst())
-	w.refused(CodeUnsupported, "restore_instance", map[string]any{"team": "paiement", "source_instance": "paiement-db", "instance": "copie"})
+	for tool, args := range map[string]map[string]any{
+		"backup_instance":  inst(),
+		"list_backups":     inst(),
+		"restore_instance": {"team": "paiement", "source_instance": "paiement-db", "instance": "copie"},
+	} {
+		if e := w.refused(CodeNotConfigured, tool, args); !strings.Contains(e.Message, NotConfigured) {
+			t.Errorf("%s : le refus doit dire « %s » : %s", tool, NotConfigured, e.Message)
+		}
+	}
 	plan := w.plan("delete_instance", inst())
-	if !strings.Contains(strings.Join(plan.Plan.Warnings, " "), "définitive") {
-		t.Fatalf("sans stockage objet, le plan doit dire que la suppression est définitive : %v", plan.Plan.Warnings)
+	if all := strings.Join(plan.Plan.Warnings, " "); !strings.Contains(all, "définitive") || !strings.Contains(all, "Aucune sauvegarde finale n'est possible") {
+		t.Fatalf("sans stockage objet, le plan doit dire qu'aucune sauvegarde finale n'est possible : %v", plan.Plan.Warnings)
+	}
+	// The list of tools says it too, without hiding the tools.
+	marked := 0
+	for _, spec := range w.svc.Tools() {
+		backup := spec.Name == "backup_instance" || spec.Name == "list_backups" || spec.Name == "restore_instance"
+		if backup != (spec.Unavailable != "") || backup != strings.HasPrefix(spec.Description, "["+NotConfigured+"]") {
+			t.Errorf("%s : indisponibilité mal annoncée : %q / %q", spec.Name, spec.Unavailable, spec.Description)
+		}
+		if backup {
+			marked++
+		}
+	}
+	if marked != 3 || len(w.svc.Tools()) != 15 {
+		t.Fatalf("3 outils marqués sur 15 attendus, obtenu %d sur %d", marked, len(w.svc.Tools()))
+	}
+	for _, spec := range newWorld(t).svc.Tools() {
+		if spec.Unavailable != "" {
+			t.Errorf("%s est annoncé indisponible alors qu'un stockage objet est configuré", spec.Name)
+		}
 	}
 }
 
@@ -218,7 +244,7 @@ func TestResize(t *testing.T) {
 }
 
 func TestStorageGrowthNeedsAnExpandableStorageClass(t *testing.T) {
-	w := newWorld(t, func(o *Options) { o.StorageClass = "local-path" })
+	w := newWorld(t, func(o *Options) { o.Platform.StorageClass = "local-path" })
 	w.fake.SetStorageClass("local-path", false)
 	w.ok("create_instance", inst("storage", "5Gi"))
 	e := w.refused(CodeUnsupported, "resize_instance", inst("storage", "8Gi"))

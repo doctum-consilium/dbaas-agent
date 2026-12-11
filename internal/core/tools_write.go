@@ -15,11 +15,6 @@ import (
 	"github.com/doctum-consilium/dbaas-agent/internal/cluster"
 )
 
-const (
-	defaultCPU    = "500m"
-	defaultMemory = "512Mi"
-)
-
 // randomSuffix returns n random lowercase hexadecimal characters.
 func randomSuffix(n int) string {
 	raw := make([]byte, n)
@@ -54,10 +49,34 @@ func sizingFromArgs(a Args, base sizing) (sizing, error) {
 	if n, ok := a.Int("replicas"); ok {
 		z.replicas = n
 	}
-	if z.replicas < 1 || z.replicas > MaxReplicas {
-		return z, refuse(CodeInvalidArguments, "une instance compte de 1 à %d serveurs PostgreSQL", MaxReplicas)
+	if z.replicas < 1 {
+		return z, refuse(CodeInvalidArguments, "une instance compte au moins 1 serveur PostgreSQL")
 	}
 	return z, nil
+}
+
+// fits holds a sizing to the team's quota, then to the limits of one
+// instance set by the platform. old is the current size of an instance
+// being resized, nil for a new one.
+func (s *Service) fits(ctx context.Context, team string, z sizing, old *sizing) error {
+	used, err := s.usage(ctx, team)
+	if err != nil {
+		return err
+	}
+	wanted := used.Add(z.usage())
+	if old != nil {
+		wanted = used.Sub(old.usage()).Add(z.usage())
+	}
+	if err := s.opts.Quotas.Check(team, used, wanted); err != nil {
+		return err
+	}
+	return s.opts.Platform.check(z, old)
+}
+
+// newSizing is the size of an instance created without any argument.
+func (s *Service) newSizing() sizing {
+	p := s.opts.Platform
+	return sizing{replicas: 1, cpu: p.DefaultCPU.DeepCopy(), memory: p.DefaultMemory.DeepCopy()}
 }
 
 // objectStore returns the object store section of a Cluster. It names the
@@ -88,10 +107,9 @@ func (s *Service) newCluster(team, name string, z sizing) cluster.Object {
 		"metadata":   map[string]any{"name": name, "labels": labels(team, name)},
 		"spec":       map[string]any{},
 	}
-	setSizing(o, z)
-	if s.opts.StorageClass != "" {
-		_ = unstructured.SetNestedField(o, s.opts.StorageClass, "spec", "storage", "storageClass")
-	}
+	s.setSizing(o, z)
+	// Where the instance runs is the platform's choice, never an argument.
+	s.opts.Platform.place(o)
 	if s.opts.PostgresImage != "" {
 		_ = unstructured.SetNestedField(o, s.opts.PostgresImage, "spec", "imageName")
 	}
@@ -115,7 +133,7 @@ func (s *Service) newCluster(team, name string, z sizing) cluster.Object {
 
 func createInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	team, name := a.String("team"), a.String("instance")
-	z, err := sizingFromArgs(a, sizing{replicas: 1, cpu: resource.MustParse(defaultCPU), memory: resource.MustParse(defaultMemory)})
+	z, err := sizingFromArgs(a, s.newSizing())
 	if err != nil {
 		return nil, err
 	}
@@ -124,11 +142,10 @@ func createInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	} else if !errors.Is(err, cluster.ErrNotFound) {
 		return nil, err
 	}
-	used, err := s.usage(ctx, team)
-	if err != nil {
+	if err := s.fits(ctx, team, z, nil); err != nil {
 		return nil, err
 	}
-	if err := s.opts.Quotas.Check(team, used, used.Add(z.usage())); err != nil {
+	if err := s.requireGuard(ctx, team); err != nil {
 		return nil, err
 	}
 
@@ -419,16 +436,13 @@ func deleteUser(ctx context.Context, s *Service, a Args) (*action, error) {
 
 func (s *Service) requireBackups() error {
 	if !s.opts.Backup.Enabled() {
-		return refuse(CodeUnsupported, "aucun stockage objet n'est configuré : sauvegarde et restauration sont indisponibles (voir BACKUP_DESTINATION_PATH)")
+		return refuse(CodeNotConfigured, "sauvegarde et restauration : %s (aucun stockage objet ; l'administrateur règle BACKUP_DESTINATION_PATH et BACKUP_CREDENTIALS_SECRET)", NotConfigured)
 	}
 	return nil
 }
 
 func backupInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	team, name := a.String("team"), a.String("instance")
-	if err := s.requireBackups(); err != nil {
-		return nil, err
-	}
 	o, err := s.instance(ctx, team, name)
 	if err != nil {
 		return nil, err
@@ -470,9 +484,6 @@ func backupInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 
 func restoreInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	team, source, name := a.String("team"), a.String("source_instance"), a.String("instance")
-	if err := s.requireBackups(); err != nil {
-		return nil, err
-	}
 	if source == name {
 		return nil, refuse(CodeInvalidArguments, "la restauration crée une nouvelle instance : son nom doit différer de celui de l'origine")
 	}
@@ -483,7 +494,7 @@ func restoreInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	}
 
 	// The source may be gone: restoring is how a deletion is undone.
-	base := sizing{replicas: 1, cpu: resource.MustParse(defaultCPU), memory: resource.MustParse(defaultMemory)}
+	base := s.newSizing()
 	before := map[string]any{"source_exists": false}
 	archive := a.String("source_archive")
 	var warnings []string
@@ -513,11 +524,10 @@ func restoreInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	if z.storage.Cmp(base.storage) < 0 {
 		return nil, refuse(CodeInvalidArguments, "le disque de la nouvelle instance (%s) ne peut pas être plus petit que celui de l'origine (%s)", z.storage.String(), base.storage.String())
 	}
-	used, err := s.usage(ctx, team)
-	if err != nil {
+	if err := s.fits(ctx, team, z, nil); err != nil {
 		return nil, err
 	}
-	if err := s.opts.Quotas.Check(team, used, used.Add(z.usage())); err != nil {
+	if err := s.requireGuard(ctx, team); err != nil {
 		return nil, err
 	}
 
@@ -599,16 +609,12 @@ func resizeInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	if z.replicas < old.replicas {
 		act.warnings = append(act.warnings, fmt.Sprintf("Passer de %d à %d serveur(s) supprime des secondaires et leurs disques. Les données restent sur le primaire.", old.replicas, z.replicas))
 	}
-	used, err := s.usage(ctx, team)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.opts.Quotas.Check(team, used, used.Sub(old.usage()).Add(z.usage())); err != nil {
+	if err := s.fits(ctx, team, z, &old); err != nil {
 		return nil, err
 	}
 	act.apply = func(ctx context.Context, dryRun bool) (map[string]any, error) {
 		updated, err := s.mutate(ctx, team, name, dryRun, func(o cluster.Object) error {
-			setSizing(o, z)
+			s.setSizing(o, z)
 			return nil
 		})
 		if err != nil {
@@ -641,8 +647,8 @@ func deleteInstance(ctx context.Context, s *Service, a Args) (*action, error) {
 	_, storeConfigured, _ := unstructured.NestedMap(o, "spec", "backup", "barmanObjectStore")
 	last := lastCompletedBackup(backups)
 	switch {
-	case !storeConfigured:
-		warnings = append(warnings, "Aucun stockage objet n'est configuré pour cette instance : la suppression sera définitive.")
+	case !storeConfigured || !s.opts.Backup.Enabled():
+		warnings = append(warnings, "Aucune sauvegarde finale n'est possible : la sauvegarde est "+NotConfigured+", ou ne l'était pas à la création de cette instance. La suppression sera définitive.")
 	case last == "":
 		warnings = append(warnings, "Aucune sauvegarde terminée. Avant de confirmer, lancez backup_instance et attendez la phase « completed » dans list_backups : sans elle, la suppression est définitive.")
 	default:

@@ -206,10 +206,15 @@ var statusOf = map[string]int{
 	core.CodeInUse:            http.StatusConflict,
 	core.CodeNotManaged:       http.StatusForbidden,
 	core.CodeUnsupported:      http.StatusNotImplemented,
-	core.CodeTokenInvalid:     http.StatusForbidden,
-	core.CodeTokenExpired:     http.StatusGone,
-	core.CodeClusterRefused:   http.StatusUnprocessableEntity,
-	core.CodeInternal:         http.StatusInternalServerError,
+	core.CodeNotConfigured:    http.StatusNotImplemented,
+	core.CodeLimitExceeded:    http.StatusForbidden,
+	core.CodeForbiddenTeam:    http.StatusForbidden,
+	// The namespace is not ready: for the administrator to fix, not the caller.
+	core.CodeNamespaceNotReady: http.StatusConflict,
+	core.CodeTokenInvalid:      http.StatusForbidden,
+	core.CodeTokenExpired:      http.StatusGone,
+	core.CodeClusterRefused:    http.StatusUnprocessableEntity,
+	core.CodeInternal:          http.StatusInternalServerError,
 }
 
 func writeError(w http.ResponseWriter, err error) {

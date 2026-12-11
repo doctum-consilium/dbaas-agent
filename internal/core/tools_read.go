@@ -48,7 +48,7 @@ func getQuota(ctx context.Context, s *Service, a Args) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"team": team, "limit": limit.Map(), "used": used.Map()}, nil
+	return map[string]any{"team": team, "limit": limit.Map(), "used": used.Map(), "per_instance": s.opts.Platform.Map()}, nil
 }
 
 func listBackups(ctx context.Context, s *Service, a Args) (map[string]any, error) {

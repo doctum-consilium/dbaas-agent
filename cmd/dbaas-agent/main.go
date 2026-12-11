@@ -84,7 +84,7 @@ func build(cfg *config.Config) (*core.Service, *metrics.Metrics, error) {
 	var gw cluster.Gateway
 	if cfg.KubeMode == "fake" {
 		gw = cluster.NewFake()
-	} else if gw, err = cluster.NewReal(); err != nil {
+	} else if gw, err = cluster.NewReal(cfg.Kube); err != nil {
 		return nil, nil, err
 	}
 	// The audit log always goes to stderr, where the cluster's log
@@ -109,7 +109,7 @@ func build(cfg *config.Config) (*core.Service, *metrics.Metrics, error) {
 			CredentialsSecret: cfg.BackupCredentialsSecret,
 		},
 		PostgresImage: cfg.PostgresImage,
-		StorageClass:  cfg.StorageClass,
+		Platform:      cfg.Platform,
 		Observer:      m,
 	})
 	if err != nil {
