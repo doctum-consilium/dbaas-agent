@@ -23,6 +23,9 @@ spec:
         prometheus.io/path: /metrics
     spec:
       serviceAccountName: dbaas-agent
+      # Plus long que SHUTDOWN_GRACE_SECONDS (20 s) : le service finit ses
+      # requêtes en cours avant que le kubelet ne le tue.
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -45,25 +48,37 @@ spec:
               value: "false"
             - name: LLM_MODE
               value: mock
+            # Plafond souple du tas Go, sous la limite mémoire du conteneur :
+            # le ramasse-miettes travaille plus tôt au lieu de laisser le
+            # noyau tuer le pod. À garder vers 85 % de limits.memory.
+            - name: GOMEMLIMIT
+              value: 110MiB
+          # Prêt : l'API Kubernetes répond et sert CloudNativePG.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
-            periodSeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 6
+          # Vivant : le processus répond. Un cluster en panne ne doit pas
+          # faire redémarrer le pod en boucle.
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 20
+            timeoutSeconds: 3
           resources:
             requests:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 25m
+              memory: 32Mi
             limits:
-              memory: 256Mi
+              cpu: 250m
+              memory: 128Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            runAsNonRoot: true
             capabilities:
               drop: ["ALL"]
           volumeMounts:

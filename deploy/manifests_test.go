@@ -40,6 +40,11 @@ func load(t *testing.T) []object {
 		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".yaml") {
 			return err
 		}
+		// The operator's own manifest, downloaded next to its patch, is
+		// not ours to test.
+		if strings.HasPrefix(filepath.Base(path), "cnpg-") {
+			return nil
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -94,6 +99,13 @@ func TestRBACNeverReadsSecretsNorDeletesOutsideCNPG(t *testing.T) {
 						if verb != "create" {
 							t.Errorf("%s : verbe « %s » interdit sur les Secrets", where, verb)
 						}
+					}
+				}
+				// The quota of a team namespace: read by name, never
+				// written. The service cannot loosen its own limit.
+				if res == "resourcequotas" || res == "limitranges" {
+					if len(r.Verbs) != 1 || r.Verbs[0] != "get" || len(r.ResourceNames) != 1 || r.ResourceNames[0] != "dbaas-agent" {
+						t.Errorf("%s : sur %s, seul « get » de l'objet « dbaas-agent » est permis : %+v", where, res, r)
 					}
 				}
 				// No shell, no logs, no port-forward, no impersonation.

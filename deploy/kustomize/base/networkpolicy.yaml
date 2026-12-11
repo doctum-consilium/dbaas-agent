@@ -1,6 +1,16 @@
-# L'API n'a pas d'authentification forte (voir « Limites » dans le README).
-# En attendant, elle n'est joignable que depuis son propre namespace. Un
-# `kubectl port-forward` passe par le kubelet et reste possible.
+# Fermée dans les deux sens.
+#
+# Entrée : seulement depuis le namespace du service, sur le port de l'API.
+# L'overlay de production la réduit au proxy d'authentification et à la
+# collecte des métriques. Un `kubectl port-forward` passe par le kubelet et
+# reste possible.
+#
+# Sortie : seulement vers l'API Kubernetes. Le service ne parle à rien
+# d'autre : ni aux bases, ni au stockage objet, ni à un modèle de langage
+# (c'est la commande `dbaas-agent ask`, hors du cluster, qui appelle le
+# modèle). Les deux ports couvrent l'adresse de service (443) et le port
+# réel du serveur d'API (6443 sur k3s) ; sur votre cluster, ajoutez un
+# `ipBlock` avec l'adresse du serveur d'API pour fermer davantage.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -10,9 +20,15 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: dbaas-agent
-  policyTypes: ["Ingress"]
+  policyTypes: ["Ingress", "Egress"]
   ingress:
     - from:
         - podSelector: {}
       ports:
         - port: 8080
+  egress:
+    - ports:
+        - port: 443
+          protocol: TCP
+        - port: 6443
+          protocol: TCP
