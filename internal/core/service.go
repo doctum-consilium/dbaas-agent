@@ -218,6 +218,9 @@ func (s *Service) Tools() []ToolSpec {
 	return out
 }
 
+// Restricted tells whether users are bound to teams by team_members.
+func (s *Service) Restricted() bool { return s.opts.Quotas.Restricted() }
+
 // BackupsEnabled tells whether an object store is configured.
 func (s *Service) BackupsEnabled() bool { return s.opts.Backup.Enabled() }
 
@@ -258,14 +261,17 @@ func WithActor(ctx context.Context, actor string) context.Context {
 	return context.WithValue(ctx, actorKey{}, actor)
 }
 
-// ActorOf returns who is calling, "anonyme" when nobody said.
+// Anonymous is the name of a caller who gave none.
+const Anonymous = "anonyme"
+
+// ActorOf returns who is calling, Anonymous when nobody said.
 func ActorOf(ctx context.Context) string { return actorOf(ctx) }
 
 func actorOf(ctx context.Context) string {
 	if a, ok := ctx.Value(actorKey{}).(string); ok && a != "" {
 		return a
 	}
-	return "anonyme"
+	return Anonymous
 }
 
 // Call runs one tool. It is the only entry point: allowlist, validation,

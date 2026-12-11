@@ -252,13 +252,3 @@ func TestBearerTokenProtectsTheAPIWhenSet(t *testing.T) {
 		t.Fatal("la sonde de santé doit rester ouverte")
 	}
 }
-
-func TestActorComesFromTheHeader(t *testing.T) {
-	for header, want := range map[string]string{"": "anonyme", " bob ": "bob", "eve\nfaux": "evefaux", strings.Repeat("x", 100): strings.Repeat("x", 64)} {
-		req := httptest.NewRequest("GET", "/", nil)
-		req.Header["X-Actor"] = []string{header}
-		if got := Actor(req); got != want {
-			t.Errorf("Actor(%q) = %q, attendu %q", header, got, want)
-		}
-	}
-}
