@@ -1,0 +1,26 @@
+# Exemple d'installation sur un cluster de production partagé.
+# Tout y est générique : remplacez le registre, l'étiquette de nœud et les
+# équipes par les vôtres. La marche à suivre est dans docs/PRODUCTION.md.
+#
+#   kubectl apply --server-side -k deploy/kustomize/overlays/production-example/cnpg-operator
+#   kubectl apply -k deploy/kustomize/overlays/production-example
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ../../priority
+  - teams.yaml
+images:
+  - name: ghcr.io/doctum-consilium/dbaas-agent
+    # Votre registre et la version publiée que vous installez.
+    newName: registry.example.org/platform/dbaas-agent
+    newTag: 0.2.0
+patches:
+  - path: deployment-patch.yaml
+  - path: networkpolicy-patch.yaml
+configMapGenerator:
+  - name: dbaas-agent-quotas
+    namespace: dbaas-agent
+    behavior: replace
+    files:
+      - quotas.yaml

@@ -1,0 +1,29 @@
+# Deux priorités basses, pour que ni le service ni les bases ne prennent la
+# place d'une autre charge du cluster.
+#
+# - valeur négative : sous la priorité par défaut (0). Si un nœud manque de
+#   place, ce sont ces pods que l'ordonnanceur déloge en premier ;
+# - preemptionPolicy: Never : un de ces pods en attente ne déloge jamais un
+#   autre pod pour se faire une place. Il attend.
+#
+# Les bases passent avant le service et l'opérateur : ceux-ci redémarrent
+# sans rien perdre, une base délogée est une coupure pour ses clients.
+# Si vos bases ne doivent céder leur place à aucune charge ordinaire,
+# donnez la valeur 0 à dbaas-instances-low et gardez preemptionPolicy: Never.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: dbaas-agent-low
+value: -100
+preemptionPolicy: Never
+globalDefault: false
+description: Service dbaas-agent et opérateur CloudNativePG. Ne déloge jamais un autre pod.
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: dbaas-instances-low
+value: -50
+preemptionPolicy: Never
+globalDefault: false
+description: Instances PostgreSQL créées par dbaas-agent. Ne déloge jamais un autre pod.

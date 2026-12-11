@@ -1,0 +1,23 @@
+# Entrée réduite à deux appelants : le proxy d'authentification, qui pose
+# l'en-tête de confiance, et la collecte des métriques. Sans cette règle,
+# n'importe quel pod du namespace pourrait écrire l'en-tête lui-même.
+# Adaptez les deux sélecteurs à votre cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dbaas-agent
+  namespace: dbaas-agent
+spec:
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: auth-proxy
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: oauth2-proxy
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 8080

@@ -293,7 +293,7 @@ func TeamObjects(quotas *quota.Config, p Platform, team, serviceNamespace string
 	}
 	ns := Namespace(team)
 	meta := func(name string) map[string]any {
-		return map[string]any{"name": name, "namespace": ns, "labels": map[string]any{ManagedLabel: ManagedValue, TeamLabel: team}}
+		return map[string]any{"name": name, "namespace": ns, "labels": map[string]any{TeamLabel: team}}
 	}
 	smaller := func(a string, b resource.Quantity) string {
 		if q := resource.MustParse(a); q.Cmp(b) < 0 {

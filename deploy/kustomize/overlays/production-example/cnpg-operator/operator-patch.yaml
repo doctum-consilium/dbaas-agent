@@ -1,0 +1,27 @@
+# L'opérateur sur un cluster partagé : un nœud choisi, une priorité basse,
+# peu de ressources réservées et un plafond.
+#
+# Arrêter l'opérateur n'arrête pas les bases : les pods PostgreSQL continuent
+# de servir. Seuls les changements (création, bascule, sauvegarde) attendent
+# son retour. Il peut donc céder sa place sans dommage.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cnpg-controller-manager
+  namespace: cnpg-system
+spec:
+  replicas: 1
+  template:
+    spec:
+      priorityClassName: dbaas-agent-low
+      nodeSelector:
+        node-pool: apps-b
+      containers:
+        - name: manager
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi

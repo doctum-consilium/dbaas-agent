@@ -1,0 +1,19 @@
+# Quotas d'exemple pour un cluster partagé : petits exprès.
+#
+# instances : nombre d'instances PostgreSQL de l'équipe
+# storage   : somme des disques (taille x nombre de serveurs)
+# cpu       : somme des limites de CPU des serveurs
+# memory    : somme des limites de mémoire des serveurs
+defaults:
+  instances: 2
+  storage: 10Gi
+  cpu: "1"
+  memory: 1Gi
+teams:
+  exemple: {}
+
+# Qui agit pour quelle équipe. L'identité est celle que transmet le proxy
+# d'authentification (TRUSTED_USER_HEADER). « * » : toutes les équipes.
+team_members:
+  prenom.nom@example.org: [exemple]
+  plateforme@example.org: ["*"]

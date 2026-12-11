@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dbaas-agent
+  namespace: dbaas-agent
+spec:
+  # Un seul exemplaire : les jetons de confirmation vivent en mémoire.
+  replicas: 1
+  template:
+    spec:
+      # Ne déloge jamais un autre pod, et cède sa place en premier.
+      priorityClassName: dbaas-agent-low
+      # Le groupe de nœuds où le service a le droit de tourner.
+      nodeSelector:
+        node-pool: apps-b
+      containers:
+        - name: dbaas-agent
+          resources:
+            # Réservé : presque rien. Mesuré au repos sur k3d : voir
+            # docs/PRODUCTION.md.
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            # Plafond : le service ne peut pas prendre plus, quoi qu'il arrive.
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          env:
+            - name: GOMEMLIMIT
+              value: 110MiB
+
+            # --- Qui appelle : le proxy d'authentification devant le service.
+            - name: TRUSTED_USER_HEADER
+              value: X-Auth-Request-Email
+            - name: REQUIRE_USER
+              value: "true"
+
+            # --- Où tournent les instances, et jusqu'où elles grossissent.
+            - name: INSTANCE_NODE_SELECTOR
+              value: node-pool=apps-b
+            - name: INSTANCE_PRIORITY_CLASS
+              value: dbaas-instances-low
+            # Vide : la classe de stockage par défaut du cluster.
+            # - name: INSTANCE_STORAGE_CLASS
+            #   value: standard
+            - name: MAX_REPLICAS_PER_INSTANCE
+              value: "1"
+            - name: INSTANCE_MAX_CPU
+              value: 500m
+            - name: INSTANCE_MAX_MEMORY
+              value: 512Mi
+            - name: INSTANCE_MAX_STORAGE
+              value: 5Gi
+            - name: INSTANCE_DEFAULT_CPU
+              value: 250m
+            - name: INSTANCE_DEFAULT_MEMORY
+              value: 256Mi
+            # Réservé sur le nœud : 10 % du CPU, toute la mémoire. La mémoire
+            # ne se partage pas : la réserver en entier évite qu'un nœud
+            # promette plus de mémoire qu'il n'en a.
+            - name: INSTANCE_CPU_REQUEST_FRACTION
+              value: "0.1"
+            - name: INSTANCE_MEMORY_REQUEST_FRACTION
+              value: "1"
+            - name: INSTANCE_MAX_CONNECTIONS
+              value: "50"
+
+            # --- Ménager l'API Kubernetes et le service.
+            - name: KUBE_QPS
+              value: "5"
+            - name: KUBE_BURST
+              value: "10"
+            - name: KUBE_TIMEOUT_SECONDS
+              value: "15"
+            - name: RATE_LIMIT_PER_MINUTE
+              value: "60"
+            - name: RATE_LIMIT_BURST
+              value: "20"
+
+            # --- Sauvegardes : facultatives. Sans ces trois lignes, le
+            # service démarre et dit « non configuré sur cette installation ».
+            # - name: BACKUP_DESTINATION_PATH
+            #   value: s3://dbaas-backups
+            # - name: BACKUP_ENDPOINT_URL
+            #   value: https://s3.example.org
+            # - name: BACKUP_CREDENTIALS_SECRET
+            #   value: backup-credentials
