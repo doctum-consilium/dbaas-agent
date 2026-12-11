@@ -60,7 +60,33 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "kubeconfig de démo introuvable : lancez ./scripts/demo-k3d.sh up")
 		os.Exit(1)
 	}
+	// This test creates and deletes databases. It runs on the demo cluster
+	// and nowhere else: any other context stops it before the first call.
+	// Reading the current context is a local read of the kubeconfig file.
+	if context, err := kubectl("", "config", "current-context"); err != nil || context != demoContext {
+		fmt.Fprintf(os.Stderr, "refus : le contexte kubectl est « %s », seul « %s » est permis pour ces tests\n", context, demoContext)
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
+}
+
+// demoContext is the only cluster these tests may touch.
+const demoContext = "k3d-dbaas-demo"
+
+// The guard reads the context of the kubeconfig it is given, not of the
+// user's own: pointed at another cluster, it sees another name.
+func TestOnlyTheDemoClusterIsAllowed(t *testing.T) {
+	other := filepath.Join(t.TempDir(), "autre.yaml")
+	raw := "apiVersion: v1\nkind: Config\ncurrent-context: production\ncontexts:\n- name: production\n  context: {cluster: c, user: u}\n"
+	if err := os.WriteFile(other, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved := kubeconfig
+	kubeconfig = other
+	defer func() { kubeconfig = saved }()
+	if context, _ := kubectl("", "config", "current-context"); context != "production" {
+		t.Fatalf("la garde doit lire le contexte du kubeconfig donné : %q", context)
+	}
 }
 
 // kubectl runs a command on the demo cluster and returns its output.
@@ -249,6 +275,7 @@ func cleanup(t *testing.T) {
 	t.Helper()
 	for _, namespace := range []string{ns, "team-data"} {
 		mustKubectl(t, "-n", namespace, "delete", "databases.postgresql.cnpg.io,clusters.postgresql.cnpg.io", "--all", "--wait=true", "--timeout=120s")
+		mustKubectl(t, "-n", namespace, "delete", "pvc,pods", "-l", "e2e=contournement", "--wait=false", "--ignore-not-found")
 	}
 	eventually(t, "namespace vide", 2*time.Minute, func() string {
 		return mustKubectl(t, "-n", ns, "get", "pods,pvc", "-o", "name")
@@ -301,6 +328,17 @@ func TestE2E(t *testing.T) {
 			{"no", "*", []string{"create", "namespaces"}},
 			{"no", "default", []string{"create", "clusters.postgresql.cnpg.io"}},
 			{"yes", ns, []string{"create", "clusters.postgresql.cnpg.io"}},
+			// The quota of its own namespaces: read by name, never written.
+			{"yes", ns, []string{"get", "resourcequotas/dbaas-agent"}},
+			{"yes", ns, []string{"get", "limitranges/dbaas-agent"}},
+			{"no", ns, []string{"list", "resourcequotas"}},
+			{"no", ns, []string{"update", "resourcequotas/dbaas-agent"}},
+			{"no", ns, []string{"patch", "resourcequotas/dbaas-agent"}},
+			{"no", ns, []string{"delete", "resourcequotas/dbaas-agent"}},
+			{"no", ns, []string{"create", "resourcequotas"}},
+			{"no", ns, []string{"update", "limitranges/dbaas-agent"}},
+			{"no", ns, []string{"delete", "limitranges/dbaas-agent"}},
+			{"no", "dbaas-agent", []string{"get", "resourcequotas/dbaas-agent"}},
 		} {
 			if got := canI(t, c.namespace, c.what...); got != c.want {
 				t.Errorf("can-i %s dans %s : %q, attendu %q", strings.Join(c.what, " "), c.namespace, got, c.want)
@@ -308,7 +346,28 @@ func TestE2E(t *testing.T) {
 		}
 	})
 
-	t.Run("02 une instance est créée et devient prête", func(t *testing.T) {
+	t.Run("01 bis chaque namespace d'équipe porte le quota Kubernetes de son équipe", func(t *testing.T) {
+		quota := mustOK(t, api(t, "GET", "/v1/teams/"+team+"/quota", nil)).data()["limit"].(map[string]any)
+		for key, want := range map[string]any{
+			`limits\.cpu`: quota["cpu"], `limits\.memory`: quota["memory"], `requests\.storage`: quota["storage"],
+			`count/clusters\.postgresql\.cnpg\.io`: fmt.Sprint(quota["instances"]),
+		} {
+			if got := mustKubectl(t, "-n", ns, "get", "resourcequota", "dbaas-agent", "-o", "jsonpath={.spec.hard."+key+"}"); got != want {
+				t.Errorf("ResourceQuota %s = %q, quota de l'équipe = %v", key, got, want)
+			}
+		}
+		if got := mustKubectl(t, "-n", ns, "get", "limitrange", "dbaas-agent", "-o", "jsonpath={.spec.limits[?(@.type=='Container')].max.memory}"); got != "1Gi" {
+			t.Errorf("LimitRange, mémoire maximale d'un conteneur : %q", got)
+		}
+	})
+
+	t.Run("02 une instance est créée et devient prête, là où la plateforme le décide", func(t *testing.T) {
+		// Arguments of placement do not exist: the schema refuses them.
+		for _, forbidden := range []string{"node_selector", "priority_class", "storage_class"} {
+			if a := api(t, "POST", "/v1/teams/"+team+"/instances", map[string]any{"instance": instance, "storage": "1Gi", forbidden: "x"}); a.Status != http.StatusBadRequest {
+				t.Fatalf("l'argument %s aurait dû être refusé : %d %v", forbidden, a.Status, a.Body)
+			}
+		}
 		a := mustOK(t, api(t, "POST", "/v1/teams/"+team+"/instances", map[string]any{"instance": instance, "storage": "1Gi"}))
 		if a.data()["backups_enabled"] != true {
 			t.Fatalf("le stockage objet de la démo devrait être actif : %v", a.data())
@@ -316,6 +375,26 @@ func TestE2E(t *testing.T) {
 		waitReady(t, instance, 1)
 		if got := mustKubectl(t, "-n", ns, "get", "pvc", "-o", "jsonpath={.items[*].spec.resources.requests.storage}"); got != "1Gi" {
 			t.Fatalf("disque demandé : %q", got)
+		}
+		// What the platform imposes, read on the running pod.
+		pod := "jsonpath={.items[0].spec."
+		for what, want := range map[string]string{
+			"nodeSelector.node-pool}":                  "apps-b",
+			"priorityClassName}":                       "dbaas-instances-low",
+			"containers[0].resources.limits.cpu}":      "250m",
+			"containers[0].resources.limits.memory}":   "256Mi",
+			"containers[0].resources.requests.cpu}":    "50m",
+			"containers[0].resources.requests.memory}": "256Mi",
+		} {
+			if got := mustKubectl(t, "-n", ns, "get", "pods", "-l", "cnpg.io/cluster="+instance, "-o", pod+what); got != want {
+				t.Errorf("pod PostgreSQL, %s = %q, attendu %q", strings.TrimSuffix(what, "}"), got, want)
+			}
+		}
+		if got := mustKubectl(t, "-n", ns, "get", "pods", "-l", "cnpg.io/cluster="+instance, "-o", "jsonpath={.items[0].spec.priority}"); !strings.HasPrefix(got, "-") {
+			t.Errorf("la priorité du pod PostgreSQL doit être négative : %q", got)
+		}
+		if got := mustKubectl(t, "-n", ns, "get", "cluster", instance, "-o", "jsonpath={.spec.postgresql.parameters.max_connections}/{.spec.postgresql.parameters.shared_buffers}"); got != "32/64MB" {
+			t.Errorf("paramètres PostgreSQL dérivés de la mémoire : %q", got)
 		}
 	})
 
@@ -351,6 +430,8 @@ func TestE2E(t *testing.T) {
 		psqlEventually(t, instance, userSecret, "boutique",
 			"create table if not exists commandes(id int primary key, note text); insert into commandes values (42, 'avant sauvegarde') on conflict do nothing; select current_user || '@' || current_database() || ':' || count(*) from commandes",
 			"app@boutique:1")
+		// PostgreSQL itself runs with the bounded settings.
+		psqlEventually(t, instance, userSecret, "boutique", "select current_setting('max_connections') || '/' || current_setting('shared_buffers')", "32/64MB")
 	})
 
 	t.Run("05 un redimensionnement réversible passe sans jeton", func(t *testing.T) {
@@ -396,11 +477,93 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("équipe non déclarée : %d %v", a.Status, a.Body)
 		}
 		metrics := rawGet(t, "/metrics")
-		for _, want := range []string{`dbaas_quota_refusals_total{resource="storage",team="data"}`, `dbaas_instances{team="paiement"} 1`, `dbaas_storage_requested_bytes{team="paiement"} 2.147483648e+09`} {
+		for _, want := range []string{`dbaas_quota_refusals_total{resource="storage",team="data"}`, `dbaas_instances{team="paiement"} 1`, `dbaas_storage_requested_bytes{team="paiement"} 2.147483648e+09`,
+			`dbaas_quota_limit{resource="memory",team="paiement"} 2.147483648e+09`, `dbaas_http_requests_total{code="200"}`, `dbaas_build_info{`, `process_resident_memory_bytes`} {
 			if !strings.Contains(metrics, want) {
 				t.Errorf("métrique absente : %s", want)
 			}
 		}
+	})
+
+	t.Run("07 bis un plafond d'instance dépassé est refusé par le service", func(t *testing.T) {
+		// The team quota is checked first, so each request goes to the team
+		// whose quota would let it through: only the per-instance limit
+		// can refuse it.
+		for _, c := range []struct {
+			what, team string
+			body       map[string]any
+		}{
+			{"mémoire", "data", map[string]any{"instance": "trop-grosse", "storage": "1Gi", "memory": "1536Mi"}},
+			{"CPU", "data", map[string]any{"instance": "trop-grosse", "storage": "1Gi", "cpu": "1500m"}},
+			{"disque", team, map[string]any{"instance": "trop-grosse", "storage": "6Gi"}},
+			{"serveurs", team, map[string]any{"instance": "trop-grosse", "storage": "1Gi", "replicas": 3, "cpu": "100m", "memory": "128Mi"}},
+		} {
+			if a := api(t, "POST", "/v1/teams/"+c.team+"/instances", c.body); a.Status != http.StatusForbidden || a.code() != "plafond_depasse" {
+				t.Errorf("plafond de %s : %d %v", c.what, a.Status, a.Body)
+			}
+		}
+		if a := api(t, "PATCH", "/v1/teams/"+team+"/instances/"+instance, map[string]any{"replicas": 3}); a.Status != http.StatusForbidden || a.code() != "plafond_depasse" {
+			t.Errorf("redimensionnement au-delà du plafond : %d %v", a.Status, a.Body)
+		}
+		if out := mustKubectl(t, "-n", ns, "get", "clusters.postgresql.cnpg.io", "-o", "name"); strings.Contains(out, "trop-grosse") {
+			t.Fatalf("une instance hors plafond a été créée : %s", out)
+		}
+	})
+
+	t.Run("07 ter contourner le service ne sert à rien : Kubernetes refuse aussi", func(t *testing.T) {
+		const data = "team-data"
+		pod := func(name string, containers int, cpu, memory string) string {
+			var list []string
+			for i := range containers {
+				list = append(list, fmt.Sprintf(`{"name":"c%d","image":"registry.k8s.io/pause:3.10","resources":{"limits":{"cpu":%q,"memory":%q}}}`, i, cpu, memory))
+			}
+			return fmt.Sprintf(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":%q,"namespace":%q,"labels":{"e2e":"contournement"}},"spec":{"containers":[%s]}}`, name, data, strings.Join(list, ","))
+		}
+		refused := func(what, manifest, reason string) {
+			t.Helper()
+			_, err := kubectl(manifest, "apply", "-f", "-")
+			if err == nil || !strings.Contains(err.Error(), reason) {
+				t.Errorf("%s : Kubernetes aurait dû refuser (%s), obtenu : %v", what, reason, err)
+			}
+		}
+		// One container over the limit of an instance: the LimitRange.
+		refused("pod de 4 CPU", pod("gros", 1, "4", "128Mi"), "maximum cpu usage per Container is 1")
+		refused("pod de 8 Gi", pod("gros", 1, "100m", "8Gi"), "maximum memory usage per Container is 1Gi")
+		// Three containers within the limit, but 3 CPU in all: the ResourceQuota.
+		refused("pod de 3 x 1 CPU", pod("large", 3, "1", "128Mi"), "exceeded quota: dbaas-agent")
+		// A disk within the limit of an instance, over the team's storage.
+		pvc := func(name, size string) string {
+			return fmt.Sprintf(`{"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":%q,"namespace":%q,"labels":{"e2e":"contournement"}},"spec":{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":%q}}}}`, name, data, size)
+		}
+		refused("disque de 3 Gi pour un quota de 2 Gi", pvc("disque", "3Gi"), "exceeded quota: dbaas-agent")
+		refused("disque de 50 Gi", pvc("disque", "50Gi"), "maximum storage usage per PersistentVolumeClaim is 5Gi")
+
+		// The real bypass: a Cluster written with kubectl, far over every
+		// limit. The object is accepted, since the team may have one
+		// instance. But Kubernetes gives it neither a disk nor a pod.
+		cluster := func(name string) string {
+			return fmt.Sprintf(`{"apiVersion":"postgresql.cnpg.io/v1","kind":"Cluster","metadata":{"name":%q,"namespace":%q},"spec":{"instances":3,"storage":{"size":"50Gi"},"resources":{"limits":{"cpu":"8","memory":"16Gi"}}}}`, name, data)
+		}
+		if _, err := kubectl(cluster("a-la-main"), "apply", "-f", "-"); err != nil {
+			t.Fatalf("création à la main : %v", err)
+		}
+		// A second one is over the team's number of instances.
+		refused("deuxième instance à la main", cluster("a-la-main-2"), "exceeded quota: dbaas-agent")
+		time.Sleep(45 * time.Second)
+		if left := mustKubectl(t, "-n", data, "get", "pods,pvc", "-o", "name"); left != "" {
+			t.Errorf("l'instance écrite à la main a obtenu des ressources : %s", left)
+		}
+		if used := mustKubectl(t, "-n", data, "get", "resourcequota", "dbaas-agent", "-o", `jsonpath={.status.used.limits\.cpu}/{.status.used.requests\.storage}`); used != "0/0" {
+			t.Errorf("consommation du namespace après le contournement : %q", used)
+		}
+		// The service counts it against the team, and does not manage it.
+		if a := api(t, "POST", "/v1/teams/data/instances", map[string]any{"instance": "petite", "storage": "1Gi"}); a.Status != http.StatusForbidden || a.code() != "quota_depasse" {
+			t.Errorf("l'instance écrite à la main doit compter dans le quota : %d %v", a.Status, a.Body)
+		}
+		if a := api(t, "DELETE", "/v1/teams/data/instances/a-la-main", nil); a.Status != http.StatusForbidden || a.code() != "non_gere" {
+			t.Errorf("le service ne touche pas à une instance qu'il n'a pas créée : %d %v", a.Status, a.Body)
+		}
+		mustKubectl(t, "-n", data, "delete", "clusters.postgresql.cnpg.io", "a-la-main", "--wait=true", "--timeout=120s")
 	})
 
 	t.Run("08 une sauvegarde part vers le stockage objet", func(t *testing.T) {
@@ -508,6 +671,53 @@ func TestE2E(t *testing.T) {
 		logs := mustKubectl(t, "-n", "dbaas-agent", "logs", "deployment/dbaas-agent", "--tail=-1")
 		if strings.Contains(logs, `"token":"`) && !strings.Contains(logs, `"token":"[masqué]"`) {
 			t.Error("un jeton apparaît en clair dans les logs")
+		}
+	})
+
+	t.Run("11 bis le service dit ce qu'il est et s'il est prêt, et journalise chaque requête", func(t *testing.T) {
+		if a := api(t, "GET", "/readyz", nil); a.Status != 200 {
+			t.Fatalf("/readyz : %d %v", a.Status, a.Body)
+		}
+		v := api(t, "GET", "/version", nil)
+		if v.Status != 200 || v.Body["version"] == "" || v.Body["commit"] == "inconnu" || v.Body["date"] == "inconnue" {
+			t.Fatalf("/version : %d %v", v.Status, v.Body)
+		}
+		big := map[string]any{"instance": "x", "storage": strings.Repeat("9", 100000)}
+		if a := api(t, "POST", "/v1/teams/"+team+"/instances", big); a.Status != http.StatusRequestEntityTooLarge {
+			t.Fatalf("corps trop gros : %d", a.Status)
+		}
+		logs := mustKubectl(t, "-n", "dbaas-agent", "logs", "deployment/dbaas-agent", "--tail=-1")
+		for _, want := range []string{`"msg":"requête"`, `"path":"/v1/teams/paiement/instances"`, `"status":413`, `"user":"e2e"`, `"msg":"service démarré"`} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("journal du service : %s absent", want)
+			}
+		}
+		for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+			if !json.Valid([]byte(line)) {
+				t.Errorf("ligne de journal qui n'est pas du JSON : %s", line)
+				break
+			}
+		}
+		// The pod of the service itself: where and how the platform wants it.
+		spec := "jsonpath={.items[0].spec."
+		for what, want := range map[string]string{
+			"priorityClassName}": "dbaas-agent-low", "nodeSelector.node-pool}": "apps-b",
+			"containers[0].resources.limits.memory}": "128Mi", "containers[0].resources.limits.cpu}": "250m",
+			"containers[0].resources.requests.memory}": "32Mi", "containers[0].resources.requests.cpu}": "25m",
+			"containers[0].securityContext.readOnlyRootFilesystem}": "true",
+		} {
+			if got := mustKubectl(t, "-n", "dbaas-agent", "get", "pods", "-l", "app.kubernetes.io/name=dbaas-agent", "-o", spec+what); got != want {
+				t.Errorf("pod du service, %s = %q, attendu %q", strings.TrimSuffix(what, "}"), got, want)
+			}
+		}
+		// And the operator, patched the same way.
+		for what, want := range map[string]string{
+			"priorityClassName}": "dbaas-agent-low", "nodeSelector.node-pool}": "apps-b",
+			"containers[0].resources.limits.memory}": "256Mi", "containers[0].resources.requests.cpu}": "25m",
+		} {
+			if got := mustKubectl(t, "-n", "cnpg-system", "get", "pods", "-l", "app.kubernetes.io/name=cloudnative-pg", "-o", spec+what); got != want {
+				t.Errorf("pod de l'opérateur, %s = %q, attendu %q", strings.TrimSuffix(what, "}"), got, want)
+			}
 		}
 	})
 
