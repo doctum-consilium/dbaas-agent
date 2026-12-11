@@ -1,18 +1,25 @@
 package cluster
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -179,5 +186,93 @@ func TestKubernetesErrorsAreTranslated(t *testing.T) {
 	plain := errors.New("réseau coupé")
 	if translate(plain) != plain {
 		t.Error("une erreur inconnue doit rester telle quelle")
+	}
+}
+
+func TestRealBoundsItsCallsToTheAPIServer(t *testing.T) {
+	cfg := &rest.Config{}
+	RealOptions{}.withDefaults().apply(cfg)
+	if cfg.Timeout != 15*time.Second || cfg.QPS != 5 || cfg.Burst != 10 {
+		t.Fatalf("bornes par défaut : délai %s, QPS %v, rafale %d", cfg.Timeout, cfg.QPS, cfg.Burst)
+	}
+	RealOptions{Timeout: 3 * time.Second, QPS: 2, Burst: 4}.withDefaults().apply(cfg)
+	if cfg.Timeout != 3*time.Second || cfg.QPS != 2 || cfg.Burst != 4 {
+		t.Fatalf("bornes réglées : %+v", cfg)
+	}
+
+	// Every call gets a deadline, even when the caller gave none.
+	r, _, _ := newReal(t)
+	r.opts = RealOptions{Timeout: time.Minute}
+	bounded, cancel := r.bound(context.Background())
+	defer cancel()
+	if deadline, ok := bounded.Deadline(); !ok || time.Until(deadline) > time.Minute {
+		t.Fatalf("délai absent ou trop long : %v %v", deadline, ok)
+	}
+}
+
+func TestRealListsPageByPage(t *testing.T) {
+	r, dyn, _ := newReal(t)
+	r.opts = RealOptions{PageSize: 2}
+	var asked []string
+	pages := map[string][]string{"": {"a", "b"}, "page-2": {"c", "d"}, "page-3": {"e"}}
+	next := map[string]string{"": "page-2", "page-2": "page-3", "page-3": ""}
+	dyn.PrependReactor("list", "clusters", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		opts := action.(k8stesting.ListActionImpl).ListOptions
+		asked = append(asked, fmt.Sprintf("%d/%s", opts.Limit, opts.Continue))
+		list := &unstructured.UnstructuredList{}
+		list.SetContinue(next[opts.Continue])
+		for _, name := range pages[opts.Continue] {
+			list.Items = append(list.Items, unstructured.Unstructured{Object: newObject(name)})
+		}
+		return true, list, nil
+	})
+	got, err := r.List(ctx, KindCluster, "team-a")
+	if err != nil || len(got) != 5 {
+		t.Fatalf("5 objets attendus sur 3 pages : %d %v", len(got), err)
+	}
+	if strings.Join(asked, " ") != "2/ 2/page-2 2/page-3" {
+		t.Fatalf("pages demandées : %v", asked)
+	}
+
+	// A list that never ends is cut, not followed for ever.
+	dyn.PrependReactor("list", "backups", func(k8stesting.Action) (bool, runtime.Object, error) {
+		list := &unstructured.UnstructuredList{}
+		list.SetContinue("encore")
+		return true, list, nil
+	})
+	if _, err := r.List(ctx, KindBackup, "team-a"); err == nil || !strings.Contains(err.Error(), "trop longue") {
+		t.Fatalf("liste sans fin : %v", err)
+	}
+}
+
+func TestRealReadsTheGuardOfANamespaceByName(t *testing.T) {
+	r, _, core := newReal(t,
+		&corev1.ResourceQuota{
+			ObjectMeta: metav1.ObjectMeta{Name: GuardName, Namespace: "team-a"},
+			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{"limits.cpu": resource.MustParse("2"), "requests.storage": resource.MustParse("20Gi")}},
+		},
+		&corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: "autre", Namespace: "team-b"}},
+		&corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Name: GuardName, Namespace: "team-c"}},
+	)
+	g, err := r.Guard(ctx, "team-a")
+	if err != nil || g.Hard["limits.cpu"] != "2" || g.Hard["requests.storage"] != "20Gi" || g.LimitRange {
+		t.Fatalf("garde de team-a : %+v %v", g, err)
+	}
+	for _, namespace := range []string{"team-b", "team-c", "team-d"} {
+		if _, err := r.Guard(ctx, namespace); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s n'a pas le ResourceQuota attendu : %v", namespace, err)
+		}
+	}
+	if _, err := core.CoreV1().LimitRanges("team-a").Create(ctx, &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Name: GuardName}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := r.Guard(ctx, "team-a"); !g.LimitRange {
+		t.Fatal("le LimitRange devrait être vu")
+	}
+	// Read by name only: the RBAC grants get on this one name, not list.
+	for _, action := range core.Actions() {
+		if (action.GetResource().Resource == "resourcequotas" || action.GetResource().Resource == "limitranges") && action.GetVerb() != "get" && action.GetVerb() != "create" {
+			t.Fatalf("appel inattendu : %v", action)
+		}
 	}
 }
