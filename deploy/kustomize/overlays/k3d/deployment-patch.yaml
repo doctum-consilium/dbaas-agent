@@ -6,6 +6,11 @@ metadata:
 spec:
   template:
     spec:
+      # Comme en production : un nœud choisi (le script étiquette le nœud de
+      # la démo) et une priorité basse.
+      priorityClassName: dbaas-agent-low
+      nodeSelector:
+        node-pool: apps-b
       containers:
         - name: dbaas-agent
           imagePullPolicy: Never
@@ -18,3 +23,23 @@ spec:
               value: http://objectstore.objectstore.svc:7070
             - name: BACKUP_CREDENTIALS_SECRET
               value: backup-credentials
+            # Placement et plafonds des instances : réglages d'administrateur.
+            - name: INSTANCE_NODE_SELECTOR
+              value: node-pool=apps-b
+            - name: INSTANCE_PRIORITY_CLASS
+              value: dbaas-instances-low
+            - name: MAX_REPLICAS_PER_INSTANCE
+              value: "2"
+            - name: INSTANCE_MAX_CPU
+              value: "1"
+            - name: INSTANCE_MAX_MEMORY
+              value: 1Gi
+            - name: INSTANCE_MAX_STORAGE
+              value: 5Gi
+            - name: INSTANCE_DEFAULT_CPU
+              value: 250m
+            - name: INSTANCE_DEFAULT_MEMORY
+              value: 256Mi
+            # Réservé sur le nœud : 20 % du CPU, toute la mémoire.
+            - name: INSTANCE_CPU_REQUEST_FRACTION
+              value: "0.2"

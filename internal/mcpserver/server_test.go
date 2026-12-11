@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/doctum-consilium/dbaas-agent/internal/core"
+	"github.com/doctum-consilium/dbaas-agent/internal/quota"
 	"github.com/doctum-consilium/dbaas-agent/internal/testkit"
 )
 
@@ -144,7 +146,7 @@ func TestMCPCallsGoThroughTheSameCore(t *testing.T) {
 
 func TestMCPOverHTTP(t *testing.T) {
 	kit := testkit.New(t)
-	srv := httptest.NewServer(HTTPHandler(New(kit.Service, Options{})))
+	srv := httptest.NewServer(HTTPHandler(kit.Service, Options{}))
 	defer srv.Close()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).
 		Connect(ctx, &mcp.StreamableClientTransport{Endpoint: srv.URL, DisableStandaloneSSE: true}, nil)
@@ -158,5 +160,39 @@ func TestMCPOverHTTP(t *testing.T) {
 	res, text := call(t, session, "get_quota", map[string]any{"team": "data"})
 	if res.IsError || !strings.Contains(text, `"storage":"10Gi"`) {
 		t.Fatalf("get_quota : %s", text)
+	}
+}
+
+// identified plays the HTTP layer: it puts the user in the context of
+// each request, as httpapi does before handing /mcp over.
+func identified(user string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(core.WithActor(r.Context(), user)))
+	})
+}
+
+func TestMCPOverHTTPActsAsTheIdentifiedUser(t *testing.T) {
+	quotas, err := quota.Parse([]byte(testkit.Quotas + "team_members: {alice@example.org: [paiement]}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kit := testkit.New(t, func(o *core.Options) { o.Quotas = quotas })
+	srv := httptest.NewServer(identified("alice@example.org", HTTPHandler(kit.Service, Options{Actor: "client-mcp"})))
+	defer srv.Close()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).
+		Connect(ctx, &mcp.StreamableClientTransport{Endpoint: srv.URL, DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if res, text := call(t, session, "get_quota", map[string]any{"team": "paiement"}); res.IsError {
+		t.Fatalf("sa propre équipe : %s", text)
+	}
+	res, text := call(t, session, "get_quota", map[string]any{"team": "data"})
+	if !res.IsError || !strings.Contains(text, core.CodeForbiddenTeam) {
+		t.Fatalf("un assistant n'agit pas pour une équipe dont son utilisateur n'est pas membre : %s", text)
+	}
+	if journal := kit.Journal.String(); !strings.Contains(journal, `"actor":"alice@example.org"`) || strings.Contains(journal, "client-mcp") {
+		t.Fatalf("l'audit doit nommer l'utilisateur, pas le client MCP : %s", journal)
 	}
 }

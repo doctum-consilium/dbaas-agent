@@ -57,14 +57,19 @@ type ToolSpec struct {
 	Description string  `json:"description"`
 	Level       Level   `json:"level"`
 	Params      []Param `json:"params"`
+	// Unavailable says why this installation refuses the tool. Empty when
+	// the tool works.
+	Unavailable string `json:"unavailable,omitempty"`
 }
 
 // tool is a registry entry: a spec and the code behind it.
 // Exactly one of read and prepare is set (confirm_action has neither).
 type tool struct {
 	ToolSpec
-	read    func(ctx context.Context, s *Service, a Args) (map[string]any, error)
-	prepare func(ctx context.Context, s *Service, a Args) (*action, error)
+	// needsBackups marks the tools that need an object store.
+	needsBackups bool
+	read         func(ctx context.Context, s *Service, a Args) (map[string]any, error)
+	prepare      func(ctx context.Context, s *Service, a Args) (*action, error)
 }
 
 // Args are validated arguments.
@@ -232,66 +237,66 @@ var (
 func registry() []tool {
 	return []tool{
 		{
-			ToolSpec: ToolSpec{"list_instances", "Liste les instances PostgreSQL d'une équipe, avec leur état et leurs ressources.", LevelRead,
-				[]Param{pTeam}},
+			ToolSpec: ToolSpec{Name: "list_instances", Description: "Liste les instances PostgreSQL d'une équipe, avec leur état et leurs ressources.", Level: LevelRead,
+				Params: []Param{pTeam}},
 			read: listInstances,
 		},
 		{
-			ToolSpec: ToolSpec{"get_instance", "Décrit une instance : état, ressources, bases, utilisateurs et nom des Secrets d'accès. Ne rend jamais un mot de passe.", LevelRead,
-				[]Param{pTeam, pInstance}},
+			ToolSpec: ToolSpec{Name: "get_instance", Description: "Décrit une instance : état, ressources, bases, utilisateurs et nom des Secrets d'accès. Ne rend jamais un mot de passe.", Level: LevelRead,
+				Params: []Param{pTeam, pInstance}},
 			read: getInstance,
 		},
 		{
-			ToolSpec: ToolSpec{"get_quota", "Rend le quota d'une équipe et sa consommation actuelle.", LevelRead,
-				[]Param{pTeam}},
+			ToolSpec: ToolSpec{Name: "get_quota", Description: "Rend le quota d'une équipe, sa consommation actuelle, et les plafonds d'une instance fixés par la plateforme.", Level: LevelRead,
+				Params: []Param{pTeam}},
 			read: getQuota,
 		},
 		{
-			ToolSpec: ToolSpec{"list_backups", "Liste les sauvegardes d'une instance.", LevelRead,
-				[]Param{pTeam, pInstance}},
-			read: listBackups,
+			ToolSpec: ToolSpec{Name: "list_backups", Description: "Liste les sauvegardes d'une instance.", Level: LevelRead,
+				Params: []Param{pTeam, pInstance}},
+			read: listBackups, needsBackups: true,
 		},
 		{
-			ToolSpec: ToolSpec{"read_audit_log", "Rend les dernières lignes du journal d'audit.", LevelRead,
-				[]Param{
+			ToolSpec: ToolSpec{Name: "read_audit_log", Description: "Rend les dernières lignes du journal d'audit.", Level: LevelRead,
+				Params: []Param{
 					{"team", "string", FormatName, false, "Ne garder que les lignes de cette équipe."},
 					{"limit", "integer", FormatFree, false, "Nombre de lignes, 20 par défaut, 200 au plus."},
 				}},
 			read: readAuditLog,
 		},
 		{
-			ToolSpec: ToolSpec{"create_instance", "Crée une instance PostgreSQL pour une équipe, dans la limite de son quota.", LevelWrite,
-				[]Param{pTeam, pInstance,
+			ToolSpec: ToolSpec{Name: "create_instance", Description: "Crée une instance PostgreSQL pour une équipe, dans la limite de son quota.", Level: LevelWrite,
+				Params: []Param{pTeam, pInstance,
 					{"storage", "string", FormatQuantity, true, "Taille du disque de chaque serveur, par exemple 5Gi."},
-					{"cpu", "string", FormatQuantity, false, "CPU de chaque serveur, par exemple 500m. Défaut : 500m."},
-					{"memory", "string", FormatQuantity, false, "Mémoire de chaque serveur, par exemple 512Mi. Défaut : 512Mi."},
-					{"replicas", "integer", FormatFree, false, "Nombre de serveurs PostgreSQL de l'instance (1 primaire + des secondaires). Défaut : 1."},
+					{"cpu", "string", FormatQuantity, false, "CPU de chaque serveur, par exemple 500m. Défaut et maximum : fixés par la plateforme, voir get_quota."},
+					{"memory", "string", FormatQuantity, false, "Mémoire de chaque serveur, par exemple 512Mi. Défaut et maximum : fixés par la plateforme, voir get_quota."},
+					{"replicas", "integer", FormatFree, false, "Nombre de serveurs PostgreSQL de l'instance (1 primaire + des secondaires). Défaut : 1. Maximum : fixé par la plateforme, voir get_quota."},
 				}},
 			prepare: createInstance,
 		},
 		{
-			ToolSpec: ToolSpec{"create_user", "Crée un utilisateur PostgreSQL. Le mot de passe est généré et rangé dans un Secret Kubernetes : seul le nom du Secret est rendu.", LevelWrite,
-				[]Param{pTeam, pInstance,
+			ToolSpec: ToolSpec{Name: "create_user", Description: "Crée un utilisateur PostgreSQL. Le mot de passe est généré et rangé dans un Secret Kubernetes : seul le nom du Secret est rendu.", Level: LevelWrite,
+				Params: []Param{pTeam, pInstance,
 					{"user", "string", FormatIdentifier, true, "Nom de l'utilisateur PostgreSQL."},
 				}},
 			prepare: createUser,
 		},
 		{
-			ToolSpec: ToolSpec{"create_database", "Crée une base dans une instance, possédée par un utilisateur existant.", LevelWrite,
-				[]Param{pTeam, pInstance,
+			ToolSpec: ToolSpec{Name: "create_database", Description: "Crée une base dans une instance, possédée par un utilisateur existant.", Level: LevelWrite,
+				Params: []Param{pTeam, pInstance,
 					{"database", "string", FormatIdentifier, true, "Nom de la base."},
 					{"owner", "string", FormatIdentifier, true, "Utilisateur propriétaire, déjà créé par create_user."},
 				}},
 			prepare: createDatabase,
 		},
 		{
-			ToolSpec: ToolSpec{"backup_instance", "Lance une sauvegarde de l'instance vers le stockage objet.", LevelWrite,
-				[]Param{pTeam, pInstance}},
-			prepare: backupInstance,
+			ToolSpec: ToolSpec{Name: "backup_instance", Description: "Lance une sauvegarde de l'instance vers le stockage objet.", Level: LevelWrite,
+				Params: []Param{pTeam, pInstance}},
+			prepare: backupInstance, needsBackups: true,
 		},
 		{
-			ToolSpec: ToolSpec{"resize_instance", "Change les ressources d'une instance : CPU, mémoire, nombre de serveurs, taille du disque. Agrandir le disque est irréversible et demande une confirmation.", LevelWrite,
-				[]Param{pTeam, pInstance,
+			ToolSpec: ToolSpec{Name: "resize_instance", Description: "Change les ressources d'une instance : CPU, mémoire, nombre de serveurs, taille du disque. Agrandir le disque est irréversible et demande une confirmation.", Level: LevelWrite,
+				Params: []Param{pTeam, pInstance,
 					{"storage", "string", FormatQuantity, false, "Nouvelle taille du disque. Ne peut que grandir."},
 					{"cpu", "string", FormatQuantity, false, "Nouveau CPU de chaque serveur."},
 					{"memory", "string", FormatQuantity, false, "Nouvelle mémoire de chaque serveur."},
@@ -300,8 +305,8 @@ func registry() []tool {
 			prepare: resizeInstance,
 		},
 		{
-			ToolSpec: ToolSpec{"restore_instance", "Restaure une sauvegarde dans une NOUVELLE instance. L'instance d'origine n'est pas modifiée. Demande une confirmation.", LevelDestructive,
-				[]Param{pTeam,
+			ToolSpec: ToolSpec{Name: "restore_instance", Description: "Restaure une sauvegarde dans une NOUVELLE instance. L'instance d'origine n'est pas modifiée. Demande une confirmation.", Level: LevelDestructive,
+				Params: []Param{pTeam,
 					{"source_instance", "string", FormatName, true, "Instance dont on restaure les sauvegardes. Elle peut avoir été supprimée."},
 					{"instance", "string", FormatName, true, "Nom de la nouvelle instance."},
 					{"source_archive", "string", FormatName, false, "Nom de l'archive à restaurer. Obligatoire si l'instance d'origine n'existe plus : le plan de suppression le donne, le journal d'audit le garde."},
@@ -311,30 +316,30 @@ func registry() []tool {
 					{"replicas", "integer", FormatFree, false, "Nombre de serveurs PostgreSQL."},
 					{"target_time", "string", FormatTime, false, "Instant à retrouver (RFC 3339). Défaut : le plus récent possible."},
 				}},
-			prepare: restoreInstance,
+			prepare: restoreInstance, needsBackups: true,
 		},
 		{
-			ToolSpec: ToolSpec{"delete_database", "Supprime une base et ses données. Demande une confirmation.", LevelDestructive,
-				[]Param{pTeam, pInstance,
+			ToolSpec: ToolSpec{Name: "delete_database", Description: "Supprime une base et ses données. Demande une confirmation.", Level: LevelDestructive,
+				Params: []Param{pTeam, pInstance,
 					{"database", "string", FormatIdentifier, true, "Nom de la base."},
 				}},
 			prepare: deleteDatabase,
 		},
 		{
-			ToolSpec: ToolSpec{"delete_user", "Supprime un utilisateur PostgreSQL. Demande une confirmation.", LevelDestructive,
-				[]Param{pTeam, pInstance,
+			ToolSpec: ToolSpec{Name: "delete_user", Description: "Supprime un utilisateur PostgreSQL. Demande une confirmation.", Level: LevelDestructive,
+				Params: []Param{pTeam, pInstance,
 					{"user", "string", FormatIdentifier, true, "Nom de l'utilisateur."},
 				}},
 			prepare: deleteUser,
 		},
 		{
-			ToolSpec: ToolSpec{"delete_instance", "Supprime une instance, ses bases et ses disques. Ne s'annule que par la restauration d'une sauvegarde. Demande une confirmation.", LevelDestructive,
-				[]Param{pTeam, pInstance}},
+			ToolSpec: ToolSpec{Name: "delete_instance", Description: "Supprime une instance, ses bases et ses disques. Ne s'annule que par la restauration d'une sauvegarde. Demande une confirmation.", Level: LevelDestructive,
+				Params: []Param{pTeam, pInstance}},
 			prepare: deleteInstance,
 		},
 		{
-			ToolSpec: ToolSpec{ConfirmTool, "Exécute une action déjà montrée sous forme de plan. Réservé à l'humain : le jeton vient du plan qu'il a lu.", LevelConfirm,
-				[]Param{
+			ToolSpec: ToolSpec{Name: ConfirmTool, Description: "Exécute une action déjà montrée sous forme de plan. Réservé à l'humain : le jeton vient du plan qu'il a lu.", Level: LevelConfirm,
+				Params: []Param{
 					{"token", "string", FormatFree, true, "Jeton rendu avec le plan. Usage unique, valable 5 minutes."},
 				}},
 		},

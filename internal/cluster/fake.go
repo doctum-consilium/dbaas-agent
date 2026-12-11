@@ -33,6 +33,11 @@ type Fake struct {
 	DefaultStorageClass string
 	// NoDatabaseKind simulates an operator older than the Database CRD.
 	NoDatabaseKind bool
+	// Guards holds the ResourceQuota of a namespace. A namespace without
+	// an entry gets a quota of zero, unless NoGuard is set: most
+	// tests are not about the namespace's quota.
+	Guards  map[string]*Guard
+	NoGuard bool
 	// Fail, when set, lets a test make any call fail.
 	Fail func(w Write) error
 
@@ -260,6 +265,26 @@ func (f *Fake) CreateSecret(_ context.Context, namespace string, secret Secret, 
 		f.secrets[k] = secret
 	}
 	return nil
+}
+
+// zeroGuard is a ResourceQuota of zero everywhere: never looser than the
+// quota of a team, so the service accepts it. The fake has no pods to count.
+func zeroGuard() *Guard {
+	return &Guard{LimitRange: true, Hard: map[string]string{
+		"limits.cpu": "0", "limits.memory": "0", "requests.storage": "0", "count/clusters.postgresql.cnpg.io": "0",
+	}}
+}
+
+func (f *Fake) Guard(_ context.Context, namespace string) (*Guard, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if g, ok := f.Guards[namespace]; ok {
+		return g, nil
+	}
+	if f.NoGuard {
+		return nil, fmt.Errorf("%w : ResourceQuota %s/%s", ErrNotFound, namespace, GuardName)
+	}
+	return zeroGuard(), nil
 }
 
 func (f *Fake) Supports(_ context.Context, kind Kind) (bool, error) {

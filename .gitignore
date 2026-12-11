@@ -9,3 +9,9 @@ coverage.out
 
 # Journal d'audit local
 audit.jsonl
+
+# Manifeste de l'opérateur CloudNativePG, téléchargé puis vérifié
+deploy/kustomize/**/cnpg-*.yaml
+
+# Inventaire des composants produit par `make sbom`
+sbom.cdx.json

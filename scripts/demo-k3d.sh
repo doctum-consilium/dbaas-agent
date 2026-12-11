@@ -14,6 +14,9 @@ TOOL="${CONTAINER_TOOL:-docker}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export KUBECONFIG="$ROOT/.kube/demo.yaml"
 PIDFILE="$ROOT/.kube/port-forward.pid"
+OPERATOR_DIR="$ROOT/deploy/kustomize/overlays/production-example/cnpg-operator"
+# Le groupe de nœuds où tournent le service, l'opérateur et les bases.
+NODE_LABEL="node-pool=apps-b"
 
 # CloudNativePG : version épinglée, manifeste vérifié par son empreinte.
 CNPG_VERSION="1.30.2"
@@ -22,14 +25,29 @@ CNPG_URL="https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v${
 
 random_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
+# Garde : ce script ne parle qu'au cluster de démo. Si le kubeconfig de démo
+# désigne autre chose, il s'arrête avant la première commande kubectl.
+assert_demo_cluster() {
+  local context
+  context="$(kubectl config current-context 2>/dev/null || true)"
+  if [[ "$context" != "k3d-${CLUSTER}" ]]; then
+    echo "Refus : le contexte kubectl est « ${context} », attendu « k3d-${CLUSTER} »." >&2
+    exit 1
+  fi
+}
+
+# L'opérateur est installé comme en production : manifeste épinglé et
+# vérifié, puis le patch de overlays/production-example/cnpg-operator
+# (nœud choisi, priorité basse, ressources bornées).
 install_cnpg() {
   local manifest="$ROOT/.kube/cnpg-${CNPG_VERSION}.yaml"
   if [[ ! -f "$manifest" ]]; then
     curl -fsSL -o "$manifest" "$CNPG_URL"
   fi
   echo "${CNPG_SHA256}  ${manifest}" | sha256sum --check --quiet
+  cp "$manifest" "$OPERATOR_DIR/cnpg-${CNPG_VERSION}.yaml"
   # --server-side : les CRD de l'opérateur dépassent la taille d'une annotation.
-  kubectl apply --server-side -f "$manifest" >/dev/null
+  kubectl apply --server-side -k "$OPERATOR_DIR" >/dev/null
   kubectl -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=300s
 }
 
@@ -80,10 +98,16 @@ up() {
   fi
   k3d kubeconfig get "$CLUSTER" >"$KUBECONFIG"
   chmod 600 "$KUBECONFIG"
+  assert_demo_cluster
+  kubectl label node --all "$NODE_LABEL" --overwrite >/dev/null
 
   install_cnpg
 
-  "$TOOL" build -t "$IMAGE" "$ROOT"
+  "$TOOL" build -t "$IMAGE" \
+    --build-arg VERSION="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)" \
+    --build-arg COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo inconnu)" \
+    --build-arg DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$ROOT"
   k3d image import "$IMAGE" -c "$CLUSTER" >/dev/null
 
   # Les namespaces d'abord : les Secrets du stockage objet doivent exister
@@ -113,12 +137,12 @@ MSG
 down() {
   stop_forward
   k3d cluster delete "$CLUSTER"
-  rm -f "$KUBECONFIG" "$ROOT/.kube/port-forward.log"
+  rm -f "$KUBECONFIG" "$ROOT/.kube/port-forward.log" "$OPERATOR_DIR/cnpg-${CNPG_VERSION}.yaml"
 }
 
 case "${1:-up}" in
   up) up ;;
   down) down ;;
-  forward) start_forward ;;
+  forward) assert_demo_cluster; start_forward ;;
   *) echo "usage : $0 [up|down|forward]" >&2; exit 2 ;;
 esac

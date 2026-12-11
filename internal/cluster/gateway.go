@@ -41,6 +41,18 @@ var (
 	ErrInvalid       = errors.New("refusé par la validation du cluster")
 )
 
+// GuardName is the name of the ResourceQuota and of the LimitRange that
+// the administrator puts in every team namespace.
+const GuardName = "dbaas-agent"
+
+// Guard is what Kubernetes itself enforces in a team namespace.
+type Guard struct {
+	// Hard is the "hard" section of the ResourceQuota.
+	Hard map[string]string
+	// LimitRange tells whether the LimitRange is there too.
+	LimitRange bool
+}
+
 // Secret is a write-only description of a Kubernetes Secret.
 type Secret struct {
 	Name   string
@@ -70,6 +82,11 @@ type Gateway interface {
 
 	// CreateSecret is the only Secret operation. There is no read.
 	CreateSecret(ctx context.Context, namespace string, secret Secret, dryRun bool) error
+
+	// Guard returns what bounds a team namespace on the Kubernetes side:
+	// the ResourceQuota and the LimitRange named GuardName. ErrNotFound
+	// when the ResourceQuota is absent.
+	Guard(ctx context.Context, namespace string) (*Guard, error)
 
 	// Supports tells whether the installed operator serves this kind.
 	Supports(ctx context.Context, kind Kind) (bool, error)

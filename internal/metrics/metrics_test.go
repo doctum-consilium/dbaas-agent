@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -30,6 +31,12 @@ func (s source) Usages(context.Context) ([]core.TeamUsage, error) {
 }
 
 func (source) PendingConfirmations() int { return 3 }
+
+func (source) Limits() []core.TeamUsage {
+	return []core.TeamUsage{{Team: "paiement", Usage: quota.Usage{
+		Instances: 2, Storage: resource.MustParse("20Gi"), CPU: resource.MustParse("2"), Memory: resource.MustParse("4Gi"),
+	}}}
+}
 
 func scrape(t *testing.T, m *Metrics) string {
 	t.Helper()
@@ -96,6 +103,8 @@ func TestDashboardOnlyUsesMetricsThatExist(t *testing.T) {
 	m.Watch(source{})
 	m.ToolCall("x", "ok")
 	m.QuotaRefusal("x", "cpu")
+	m.HTTPRequest(200, time.Millisecond)
+	m.SetBuild("v", "c")
 	exposed := scrape(t, m)
 
 	used := map[string]bool{}
@@ -106,6 +115,8 @@ func TestDashboardOnlyUsesMetricsThatExist(t *testing.T) {
 		}
 		for _, target := range p.Targets {
 			for _, metric := range name.FindAllString(target.Expr, -1) {
+				// A histogram is exposed under its name, and read by its buckets.
+				metric = strings.TrimSuffix(metric, "_bucket")
 				used[metric] = true
 				if !strings.Contains(exposed, "# TYPE "+metric+" ") {
 					t.Errorf("panneau « %s » : la métrique %s n'est pas exposée par le service", p.Title, metric)

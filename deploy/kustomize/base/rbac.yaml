@@ -9,11 +9,19 @@
 #   d'équipe (voir overlays/k3d/teams.yaml). Hors de ces namespaces, le
 #   service n'a aucun de ces droits.
 #
+# Qui crée le namespace d'une équipe ? L'administrateur de la plateforme,
+# jamais le service. Il applique le manifeste rendu par `dbaas-agent teams` :
+# namespace, RoleBinding, ResourceQuota et LimitRange. Le service ne fait
+# que relire ce ResourceQuota et ce LimitRange, par leur nom, pour refuser
+# de créer une instance dans un namespace que Kubernetes ne borne pas.
+#
 # Ce que le service ne peut pas faire, par construction :
 # - lire un Secret (ni get, ni list, ni watch) : il peut seulement en créer ;
 # - supprimer autre chose qu'un objet CloudNativePG ;
 # - ouvrir un shell dans un pod (pods/exec), lire des logs, toucher aux pods ;
-# - créer un namespace ou modifier ses propres droits.
+# - créer un namespace ou modifier ses propres droits ;
+# - écrire un ResourceQuota ou un LimitRange : il ne peut pas desserrer la
+#   limite qui le borne.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -63,3 +71,8 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
+  # Le quota du namespace : le relire, par son nom, jamais l'écrire.
+  - apiGroups: [""]
+    resources: ["resourcequotas", "limitranges"]
+    resourceNames: ["dbaas-agent"]
+    verbs: ["get"]

@@ -31,9 +31,6 @@ const (
 	// create_database, so the name is reserved.
 	BootstrapName = "dbaas_admin"
 
-	// MaxReplicas bounds the size of one instance.
-	MaxReplicas = 5
-
 	phaseHealthy = "Cluster in healthy state"
 )
 
@@ -78,23 +75,41 @@ func quantity(o cluster.Object, path ...string) resource.Quantity {
 	return q
 }
 
+// sizingOf reads the size of an instance. CPU and memory are the limits:
+// what a server can consume, and so what the quota counts. A Cluster
+// written by hand with requests only is counted by its requests.
 func sizingOf(o cluster.Object) sizing {
 	n, _, _ := unstructured.NestedInt64(o, "spec", "instances")
-	return sizing{
+	z := sizing{
 		replicas: n,
 		storage:  quantity(o, "spec", "storage", "size"),
-		cpu:      quantity(o, "spec", "resources", "requests", "cpu"),
-		memory:   quantity(o, "spec", "resources", "requests", "memory"),
+		cpu:      quantity(o, "spec", "resources", "limits", "cpu"),
+		memory:   quantity(o, "spec", "resources", "limits", "memory"),
 	}
+	if z.cpu.IsZero() {
+		z.cpu = quantity(o, "spec", "resources", "requests", "cpu")
+	}
+	if z.memory.IsZero() {
+		z.memory = quantity(o, "spec", "resources", "requests", "memory")
+	}
+	return z
 }
 
-func setSizing(o cluster.Object, z sizing) {
+// setSizing writes the size of an instance, and the PostgreSQL settings
+// that follow from its memory.
+func (s *Service) setSizing(o cluster.Object, z sizing) {
+	p := s.opts.Platform
 	_ = unstructured.SetNestedField(o, z.replicas, "spec", "instances")
 	_ = unstructured.SetNestedField(o, z.storage.String(), "spec", "storage", "size")
-	res := map[string]any{"cpu": z.cpu.String(), "memory": z.memory.String()}
-	// Requests equal limits: the pod gets the Guaranteed quality of service
-	// and the quota counts exactly what the instance can consume.
-	_ = unstructured.SetNestedMap(o, map[string]any{"requests": res, "limits": map[string]any{"cpu": z.cpu.String(), "memory": z.memory.String()}}, "spec", "resources")
+	_ = unstructured.SetNestedMap(o, p.resources(z), "spec", "resources")
+	params, _, _ := unstructured.NestedStringMap(o, "spec", "postgresql", "parameters")
+	if params == nil {
+		params = map[string]string{}
+	}
+	for k, v := range p.postgresParameters(z.memory) {
+		params[k] = v
+	}
+	_ = unstructured.SetNestedStringMap(o, params, "spec", "postgresql", "parameters")
 }
 
 // describe renders an instance for an answer. No field can hold a password.
@@ -117,6 +132,9 @@ func describe(o cluster.Object) map[string]any {
 	out["backups_enabled"] = backups
 	if backups {
 		out["archive"] = archiveOf(o)
+	}
+	if params, _, _ := unstructured.NestedStringMap(o, "spec", "postgresql", "parameters"); params["max_connections"] != "" {
+		out["max_connections"] = params["max_connections"]
 	}
 	out["host"] = fmt.Sprintf("%s-rw.%s.svc", name, ns)
 	out["port"] = int64(5432)

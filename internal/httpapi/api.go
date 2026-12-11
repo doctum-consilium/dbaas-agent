@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/doctum-consilium/dbaas-agent/internal/core"
 )
@@ -56,8 +58,25 @@ var Routes = []Route{
 // Options configures the handler.
 type Options struct {
 	// Token, when set, is required as "Authorization: Bearer <token>" on
-	// every route except /healthz and /metrics.
+	// every route except /healthz, /readyz, /version and /metrics.
 	Token string
+	// Identity says where the user of a request is read.
+	Identity Identity
+	// MaxBodyBytes bounds the body of a request. Default: 64 KiB.
+	MaxBodyBytes int64
+	// RatePerMinute and RateBurst bound the requests of one user on /v1
+	// and /mcp. RatePerMinute = 0: no limit.
+	RatePerMinute int
+	RateBurst     int
+	// Ready tells whether the service can work: /readyz answers 503 when
+	// it returns an error. Optional: always ready.
+	Ready func(context.Context) error
+	// Build is what /version answers.
+	Build Build
+	// Log receives one line per request. Optional.
+	Log *slog.Logger
+	// Observer receives the measures. Optional.
+	Observer Observer
 	// Metrics serves /metrics. Optional.
 	Metrics http.Handler
 	// MCP serves /mcp. Optional.
@@ -66,9 +85,31 @@ type Options struct {
 
 // New builds the HTTP handler of the service.
 func New(svc Caller, opts Options) http.Handler {
+	if opts.MaxBodyBytes <= 0 {
+		opts.MaxBodyBytes = 64 << 10
+	}
+	if opts.Observer == nil {
+		opts.Observer = noObserver{}
+	}
 	mux := http.NewServeMux()
+	// Alive: the process answers. Nothing else is checked, so that a
+	// cluster in trouble does not get the pod restarted in a loop.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	// Ready: the Kubernetes API answers and serves CloudNativePG.
+	ready := &readiness{check: opts.Ready, ttl: 10 * time.Second}
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Ready != nil {
+			if err := ready.get(r.Context()); err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "indisponible", "reason": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, opts.Build)
 	})
 	if opts.Metrics != nil {
 		mux.Handle("GET /metrics", opts.Metrics)
@@ -121,8 +162,13 @@ func New(svc Caller, opts Options) http.Handler {
 	if opts.MCP != nil {
 		api.Handle("/mcp", opts.MCP)
 	}
-	mux.Handle("/", authenticate(opts.Token, api))
-	return mux
+	// Outermost first: size, shared token, identity, then the rate of
+	// that identity. A request refused early costs nothing behind.
+	guarded := limited(opts.RatePerMinute, opts.RateBurst, opts.Observer, api)
+	guarded = identify(opts.Identity, guarded)
+	guarded = authenticate(opts.Token, guarded)
+	mux.Handle("/", sized(opts.MaxBodyBytes, guarded))
+	return logged(opts.Log, opts.Observer, mux)
 }
 
 var pathName = regexp.MustCompile(`\{([a-z_]+)\}`)
@@ -148,9 +194,14 @@ func queryValue(spec core.ToolSpec, name, value string) any {
 }
 
 func readBody(r *http.Request) (map[string]any, error) {
-	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 1<<20))
+	// The body is already bounded by the sized middleware.
+	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		return nil, &core.Error{Code: core.CodeInvalidArguments, Message: "corps de requête illisible ou trop gros (1 Mo au plus)"}
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return nil, &core.Error{Code: CodeTooLarge, Message: "corps de requête trop gros (" + strconv.FormatInt(tooLarge.Limit, 10) + " octets au plus)"}
+		}
+		return nil, &core.Error{Code: core.CodeInvalidArguments, Message: "corps de requête illisible"}
 	}
 	args := map[string]any{}
 	if len(strings.TrimSpace(string(raw))) == 0 {
@@ -162,28 +213,9 @@ func readBody(r *http.Request) (map[string]any, error) {
 	return args, nil
 }
 
-// Actor returns who is calling, from the X-Actor header. The header is a
-// declaration, not a proof: see the limits in the README.
-func Actor(r *http.Request) string {
-	actor := strings.TrimSpace(r.Header.Get("X-Actor"))
-	if actor == "" {
-		return "anonyme"
-	}
-	clean := strings.Map(func(c rune) rune {
-		if c < 0x20 || c == 0x7f {
-			return -1
-		}
-		return c
-	}, actor)
-	if len(clean) > 64 {
-		clean = clean[:64]
-	}
-	return clean
-}
-
 func respond(w http.ResponseWriter, r *http.Request, svc Caller, tool string, args map[string]any) {
-	ctx := core.WithActor(r.Context(), Actor(r))
-	res, err := svc.Call(ctx, tool, args)
+	// The identity middleware has put the user in the context.
+	res, err := svc.Call(r.Context(), tool, args)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -206,10 +238,16 @@ var statusOf = map[string]int{
 	core.CodeInUse:            http.StatusConflict,
 	core.CodeNotManaged:       http.StatusForbidden,
 	core.CodeUnsupported:      http.StatusNotImplemented,
-	core.CodeTokenInvalid:     http.StatusForbidden,
-	core.CodeTokenExpired:     http.StatusGone,
-	core.CodeClusterRefused:   http.StatusUnprocessableEntity,
-	core.CodeInternal:         http.StatusInternalServerError,
+	core.CodeNotConfigured:    http.StatusNotImplemented,
+	core.CodeLimitExceeded:    http.StatusForbidden,
+	core.CodeForbiddenTeam:    http.StatusForbidden,
+	// The namespace is not ready: for the administrator to fix, not the caller.
+	core.CodeNamespaceNotReady: http.StatusConflict,
+	core.CodeTokenInvalid:      http.StatusForbidden,
+	core.CodeTokenExpired:      http.StatusGone,
+	core.CodeClusterRefused:    http.StatusUnprocessableEntity,
+	core.CodeInternal:          http.StatusInternalServerError,
+	CodeTooLarge:               http.StatusRequestEntityTooLarge,
 }
 
 func writeError(w http.ResponseWriter, err error) {
@@ -240,7 +278,7 @@ func authenticate(token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := []byte(r.Header.Get("Authorization"))
 		if subtle.ConstantTimeCompare(got, want) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": core.Error{Code: "non_authentifie", Message: "jeton d'API absent ou invalide"}})
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": core.Error{Code: CodeUnauthenticated, Message: "jeton d'API absent ou invalide"}})
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -192,7 +192,7 @@ func TestBadRequests(t *testing.T) {
 		"équipe inconnue":                {"GET", "/v1/teams/pirates/instances", "", 403, core.CodeUnknownTeam},
 		"instance absente":               {"GET", "/v1/teams/paiement/instances/fantome", "", 404, core.CodeNotFound},
 		"limite non entier":              {"GET", "/v1/audit?limit=beaucoup", "", 400, core.CodeInvalidArguments},
-		"sauvegarde sans stockage objet": {"POST", "/v1/teams/paiement/restores", `{"source_instance":"a","instance":"b"}`, 501, core.CodeUnsupported},
+		"sauvegarde sans stockage objet": {"POST", "/v1/teams/paiement/restores", `{"source_instance":"a","instance":"b"}`, 501, core.CodeNotConfigured},
 	} {
 		status, body := c.do(tc.method, tc.path, tc.body)
 		if status != tc.status || code(body) != tc.code {
@@ -250,15 +250,5 @@ func TestBearerTokenProtectsTheAPIWhenSet(t *testing.T) {
 	c.headers = nil
 	if status, _ := c.do("GET", "/healthz", ""); status != http.StatusOK {
 		t.Fatal("la sonde de santé doit rester ouverte")
-	}
-}
-
-func TestActorComesFromTheHeader(t *testing.T) {
-	for header, want := range map[string]string{"": "anonyme", " bob ": "bob", "eve\nfaux": "evefaux", strings.Repeat("x", 100): strings.Repeat("x", 64)} {
-		req := httptest.NewRequest("GET", "/", nil)
-		req.Header["X-Actor"] = []string{header}
-		if got := Actor(req); got != want {
-			t.Errorf("Actor(%q) = %q, attendu %q", header, got, want)
-		}
 	}
 }

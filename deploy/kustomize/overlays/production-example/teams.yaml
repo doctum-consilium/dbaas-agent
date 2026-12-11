@@ -1,0 +1,63 @@
+# Rendu par « dbaas-agent teams » à partir du fichier de quotas et des
+# plafonds INSTANCE_MAX_*. Ne pas modifier à la main : changer le quota,
+# puis rendre et appliquer de nouveau.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    dbaas-agent/team: exemple
+  name: team-exemple
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    dbaas-agent/team: exemple
+  name: dbaas-agent
+  namespace: team-exemple
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dbaas-agent-team
+subjects:
+- kind: ServiceAccount
+  name: dbaas-agent
+  namespace: dbaas-agent
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  labels:
+    dbaas-agent/team: exemple
+  name: dbaas-agent
+  namespace: team-exemple
+spec:
+  hard:
+    count/clusters.postgresql.cnpg.io: "2"
+    limits.cpu: "1"
+    limits.memory: 1Gi
+    requests.storage: 10Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  labels:
+    dbaas-agent/team: exemple
+  name: dbaas-agent
+  namespace: team-exemple
+spec:
+  limits:
+  - default:
+      cpu: 250m
+      memory: 256Mi
+    defaultRequest:
+      cpu: 25m
+      memory: 64Mi
+    max:
+      cpu: 500m
+      memory: 512Mi
+    type: Container
+  - max:
+      storage: 5Gi
+    type: PersistentVolumeClaim
