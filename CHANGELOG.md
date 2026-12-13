@@ -8,6 +8,8 @@ Début d'industrialisation : le service peut tourner en un seul exemplaire sur u
 
 ### Ajouté
 
+- **Console web** sur `GET /`, embarquée dans le binaire, sans ressource externe : équipes de l'utilisateur, quota, instances, demande et suppression d'une instance, journal d'audit. Elle n'appelle que l'API `/v1` et passe par les mêmes contrôles (`API_TOKEN`, `TRUSTED_USER_HEADER`, `REQUIRE_USER`, limite de débit). Servie avec une `Content-Security-Policy` stricte, `X-Content-Type-Options`, `Referrer-Policy` et `X-Frame-Options`.
+- Route `GET /v1/me` : l'utilisateur reconnu et les équipes pour lesquelles il peut agir.
 - **Placement et plafonds imposés par la plateforme.** `INSTANCE_NODE_SELECTOR`, `INSTANCE_PRIORITY_CLASS`, `INSTANCE_STORAGE_CLASS`, `MAX_REPLICAS_PER_INSTANCE`, `INSTANCE_MAX_CPU`, `INSTANCE_MAX_MEMORY`, `INSTANCE_MAX_STORAGE`, `INSTANCE_DEFAULT_CPU`, `INSTANCE_DEFAULT_MEMORY`. Aucun outil ne les prend en argument.
 - **Requests en part des limits** : `INSTANCE_CPU_REQUEST_FRACTION`, `INSTANCE_MEMORY_REQUEST_FRACTION`.
 - **Paramètres PostgreSQL bornés** : `max_connections` et `shared_buffers` suivent la mémoire du serveur ; `INSTANCE_MAX_CONNECTIONS` plafonne le premier.

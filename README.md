@@ -46,9 +46,10 @@ Le service s'appuie sur [CloudNativePG](https://cloudnative-pg.io/), l'opérateu
 | Relire le journal d'audit | `read_audit_log` | `GET /v1/audit` | Non, lecture |
 | Confirmer un plan | `confirm_action` | `POST /v1/confirm` | — |
 
-Trois portes mènent aux mêmes outils :
+Quatre portes mènent aux mêmes outils :
 
 - **l'API HTTP**, en JSON, avec `/healthz` (vivant), `/readyz` (prêt : l'API Kubernetes répond et sert CloudNativePG), `/version` et `/metrics` ;
+- **la console web**, sur `/`, qui appelle cette API pour l'utilisateur connecté ;
 - **le serveur MCP** (Model Context Protocol : le protocole par lequel un assistant IA appelle des outils), sur `/mcp` ou sur l'entrée standard ;
 - **l'agent** `dbaas-agent ask`, qui transforme une phrase en plan.
 
@@ -167,6 +168,34 @@ env:
 
 Le Secret contient `username`, `password`, `host` et `port`.
 
+## Console web
+
+Le service sert sa propre console sur `GET /` : une page, une feuille de style et un script, embarqués dans le binaire. Elle ne charge rien d'ailleurs (ni CDN, ni police), et suit le thème clair ou sombre du navigateur.
+
+Pour l'équipe choisie, elle montre le quota (utilisé et limite), les instances (état, serveurs, CPU, mémoire, stockage, hôte de connexion) et les dernières actions du journal d'audit. Elle permet de demander une instance et d'en supprimer une.
+
+La console n'a aucun droit propre. Elle appelle les routes `/v1` ci-dessus, avec l'identité de la personne à qui elle est servie :
+
+- elle passe par les mêmes contrôles que l'API : `API_TOKEN`, `TRUSTED_USER_HEADER`, `REQUIRE_USER`, limite de débit. Avec `REQUIRE_USER=true`, `GET /` sans identité répond 401, comme le reste ;
+- une suppression suit le parcours en deux temps : le serveur rend un plan et un jeton, la page affiche le plan, et « Confirmer » renvoie le jeton à `POST /v1/confirm` ;
+- une création ne demande pas de jeton, comme par l'API : la page affiche un récapitulatif, et n'envoie la demande qu'après « Confirmer ». Le serveur contrôle alors l'équipe, le quota et les plafonds ;
+- un refus (`equipe_interdite`, `quota_depasse`, `plafond_depasse`…) s'affiche avec le message du serveur ;
+- aucun mot de passe ne passe par elle : les réponses de l'API n'en portent pas.
+
+Une seule route a été ajoutée pour elle : `GET /v1/me` rend l'utilisateur reconnu et les équipes pour lesquelles il peut agir. C'est une lecture : l'appartenance reste vérifiée à chaque appel.
+
+La page est servie avec `Content-Security-Policy: default-src 'self'` (aucun script ni style en ligne), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` et `X-Frame-Options: DENY`.
+
+Pour l'essayer sans cluster, sur le faux cluster en mémoire :
+
+```bash
+KUBE_MODE=fake QUOTAS_FILE=deploy/kustomize/overlays/k3d/quotas.yaml ADDR=127.0.0.1:18090 \
+  go run ./cmd/dbaas-agent serve
+# puis ouvrir http://127.0.0.1:18090/
+```
+
+En production, la console se place derrière le proxy d'authentification décrit dans [docs/PRODUCTION.md](docs/PRODUCTION.md). Un navigateur n'envoie pas d'en-tête `Authorization` de lui-même : si `API_TOKEN` est posé, c'est au proxy de l'ajouter.
+
 ## Brancher un assistant par MCP
 
 Pour Claude Code, dans `.mcp.json`, vers le service déployé :
@@ -190,7 +219,7 @@ L'assistant reçoit 14 outils. Il peut demander une suppression : il obtient un 
 | `CONFIRMATION_TTL_SECONDS` | `300` | Durée de vie d'un jeton. |
 | `KUBE_MODE` | `real` | `fake` : faux cluster en mémoire. |
 | `ADDR` | `:8080` | Adresse d'écoute. |
-| `API_TOKEN` | vide | Si posé, exigé en `Authorization: Bearer` sur `/v1` et `/mcp`. |
+| `API_TOKEN` | vide | Si posé, exigé en `Authorization: Bearer` sur `/v1`, `/mcp` et la console. |
 | `TRUSTED_USER_HEADER` | vide | En-tête dans lequel un proxy d'authentification transmet l'utilisateur, par exemple `X-Auth-Request-Email`. Posé : `X-Actor` est ignoré. Vide : l'appelant se nomme par `X-Actor`, ce qui ne prouve rien. |
 | `REQUIRE_USER` | `false` | `true` : 401 sans identité. |
 | `MAX_REQUEST_BYTES` | `65536` | Taille maximale d'un corps de requête. Au-delà : 413. |
@@ -284,7 +313,7 @@ Un dashboard Grafana prêt à importer est dans [`deploy/grafana/dbaas-agent.jso
 ## Tests
 
 ```bash
-make check     # gofmt, go vet, staticcheck, puis 138 tests unitaires sur le faux cluster
+make check     # gofmt, go vet, staticcheck, puis 145 tests unitaires sur le faux cluster
 make vuln      # govulncheck : failles connues dans le code réellement appelé
 make image scan sbom   # image, failles HIGH et CRITICAL corrigeables (Trivy), inventaire CycloneDX
 make up        # cluster k3d, CloudNativePG, stockage objet, service
