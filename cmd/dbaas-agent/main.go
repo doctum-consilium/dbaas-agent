@@ -195,6 +195,7 @@ func serve(ctx context.Context, args []string) error {
 		Observer:      m,
 		Metrics:       m.Handler(),
 		MCP:           mcpHandler,
+		Teams:         svc.TeamsOf,
 	})
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {

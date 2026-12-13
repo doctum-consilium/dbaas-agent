@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/doctum-consilium/dbaas-agent/internal/cluster"
 	"github.com/doctum-consilium/dbaas-agent/internal/guard"
+	"github.com/doctum-consilium/dbaas-agent/internal/quota"
 )
 
 // One test per guardrail. The README cites them by name.
@@ -414,5 +416,52 @@ func TestRBACRefusalIsReportedNotHidden(t *testing.T) {
 	e := w.refused(CodeClusterRefused, "create_instance", inst("storage", "5Gi"))
 	if !strings.Contains(e.Message, "RBAC") {
 		t.Fatalf("message : %s", e.Message)
+	}
+}
+
+// TeamsOf lists exactly what Call accepts: the console offers no team the
+// service would refuse, and hides none it would accept.
+func TestTeamsOfMatchesWhatCallAccepts(t *testing.T) {
+	open := newWorld(t)
+	if got := open.svc.TeamsOf("n'importe qui"); len(got) != 2 || got[0] != "data" || got[1] != "paiement" {
+		t.Fatalf("sans team_members, toutes les équipes déclarées : %v", got)
+	}
+	quotas, err := quota.Parse([]byte(`
+defaults: {instances: 2, storage: 20Gi, cpu: "2", memory: 4Gi}
+teams: {paiement: {}, data: {}}
+team_members:
+  alice@example.invalid: [paiement]
+  ops@example.invalid: ["*"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newWorld(t, func(o *Options) { o.Quotas = quotas })
+	for user, want := range map[string][]string{
+		"alice@example.invalid":   {"paiement"},
+		"ALICE@example.invalid":   {"paiement"},
+		"ops@example.invalid":     {"data", "paiement"},
+		"mallory@example.invalid": {},
+	} {
+		got := w.svc.TeamsOf(user)
+		if len(got) != len(want) {
+			t.Errorf("TeamsOf(%s) = %v, attendu %v", user, got, want)
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("TeamsOf(%s) = %v, attendu %v", user, got, want)
+			}
+		}
+		for _, team := range []string{"data", "paiement"} {
+			_, err := w.svc.Call(WithActor(context.Background(), user), "list_instances", map[string]any{"team": team})
+			listed := false
+			for _, g := range got {
+				listed = listed || g == team
+			}
+			if (err == nil) != listed {
+				t.Errorf("%s, équipe %s : listée=%v mais appel=%v", user, team, listed, err)
+			}
+		}
 	}
 }
