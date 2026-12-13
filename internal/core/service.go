@@ -221,6 +221,19 @@ func (s *Service) Tools() []ToolSpec {
 // Restricted tells whether users are bound to teams by team_members.
 func (s *Service) Restricted() bool { return s.opts.Quotas.Restricted() }
 
+// TeamsOf returns the declared teams the user may act for, sorted. It is
+// what Call would accept as "team" for that user: without team_members,
+// every declared team.
+func (s *Service) TeamsOf(user string) []string {
+	out := []string{}
+	for _, team := range s.opts.Quotas.TeamNames() {
+		if s.opts.Quotas.Allows(user, team) {
+			out = append(out, team)
+		}
+	}
+	return out
+}
+
 // BackupsEnabled tells whether an object store is configured.
 func (s *Service) BackupsEnabled() bool { return s.opts.Backup.Enabled() }
 

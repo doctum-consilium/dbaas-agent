@@ -81,6 +81,9 @@ type Options struct {
 	Metrics http.Handler
 	// MCP serves /mcp. Optional.
 	MCP http.Handler
+	// Teams lists the teams a user may act for: what /v1/me answers, and
+	// what the web console offers. Optional: no team listed.
+	Teams func(user string) []string
 }
 
 // New builds the HTTP handler of the service.
@@ -162,6 +165,17 @@ func New(svc Caller, opts Options) http.Handler {
 	if opts.MCP != nil {
 		api.Handle("/mcp", opts.MCP)
 	}
+	// Who the service takes the caller for, and the teams it would accept
+	// from them. A convenience for a client: the check stays in Call.
+	api.HandleFunc("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
+		user, teams := core.ActorOf(r.Context()), []string{}
+		if opts.Teams != nil {
+			teams = opts.Teams(user)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"user": user, "teams": teams})
+	})
+	// The web console: static files behind the same guards as the API.
+	mountConsole(api)
 	// Outermost first: size, shared token, identity, then the rate of
 	// that identity. A request refused early costs nothing behind.
 	guarded := limited(opts.RatePerMinute, opts.RateBurst, opts.Observer, api)

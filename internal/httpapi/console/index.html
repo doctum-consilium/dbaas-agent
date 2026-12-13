@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <title>dbaas-agent · Console</title>
+  <link rel="stylesheet" href="/console/app.css">
+  <script src="/console/app.js" defer></script>
+</head>
+<body>
+  <header class="bandeau">
+    <div class="bandeau-titre">
+      <h1>dbaas-agent</h1>
+      <p>PostgreSQL en libre-service</p>
+    </div>
+    <div class="bandeau-contexte">
+      <label for="equipe">Équipe</label>
+      <select id="equipe" disabled></select>
+      <button type="button" id="actualiser" class="discret">Actualiser</button>
+      <span class="identite">Connecté : <strong id="utilisateur">…</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+
+    <section id="sans-equipe" class="carte" hidden>
+      <h2>Aucune équipe</h2>
+      <p>Votre compte n'est rattaché à aucune équipe sur cette installation. L'administrateur de la plateforme tient la liste des membres dans le fichier de quotas.</p>
+    </section>
+
+    <div id="contenu" hidden>
+      <section class="carte" aria-labelledby="titre-quota">
+        <h2 id="titre-quota">Quota de l'équipe</h2>
+        <div id="quota" class="jauges"></div>
+        <p id="plafonds" class="note"></p>
+      </section>
+
+      <section class="carte" aria-labelledby="titre-instances">
+        <h2 id="titre-instances">Instances PostgreSQL</h2>
+        <div class="defilement">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Nom</th>
+                <th scope="col">État</th>
+                <th scope="col">Serveurs</th>
+                <th scope="col">CPU</th>
+                <th scope="col">Mémoire</th>
+                <th scope="col">Stockage</th>
+                <th scope="col">Hôte de connexion</th>
+                <th scope="col"><span class="masque">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="instances"></tbody>
+          </table>
+        </div>
+        <p class="note">CPU, mémoire et stockage s'entendent par serveur. Les mots de passe ne transitent jamais par cette console : ils sont rangés dans des Secrets Kubernetes du namespace de l'équipe.</p>
+      </section>
+
+      <section class="carte" aria-labelledby="titre-demande">
+        <h2 id="titre-demande">Demander une instance</h2>
+        <form id="demande" autocomplete="off">
+          <div class="champs">
+            <label>Nom
+              <input name="instance" required maxlength="40" pattern="[a-z][a-z0-9\-]{0,39}" placeholder="paiement-db" spellcheck="false">
+              <small>Minuscules, chiffres et tirets.</small>
+            </label>
+            <label>Stockage
+              <input name="storage" required placeholder="5Gi" spellcheck="false">
+              <small>Par serveur, par exemple 5Gi.</small>
+            </label>
+            <label>CPU
+              <input name="cpu" placeholder="défaut de la plateforme" spellcheck="false">
+              <small>Facultatif, par exemple 500m.</small>
+            </label>
+            <label>Mémoire
+              <input name="memory" placeholder="défaut de la plateforme" spellcheck="false">
+              <small>Facultatif, par exemple 512Mi.</small>
+            </label>
+            <label>Serveurs
+              <input name="replicas" type="number" min="1" step="1" placeholder="1">
+              <small>Facultatif : 1 primaire et des secondaires.</small>
+            </label>
+          </div>
+          <button type="submit">Vérifier la demande</button>
+        </form>
+      </section>
+
+      <section id="plan" class="carte plan" aria-labelledby="titre-plan" hidden>
+        <h2 id="titre-plan">Plan à confirmer</h2>
+        <p id="plan-resume" class="plan-resume"></p>
+        <dl id="plan-details" class="details"></dl>
+        <ul id="plan-alertes" class="alertes"></ul>
+        <p id="plan-note" class="note"></p>
+        <div class="actions">
+          <button type="button" id="plan-confirmer">Confirmer</button>
+          <button type="button" id="plan-annuler" class="discret">Annuler</button>
+        </div>
+      </section>
+
+      <section class="carte" aria-labelledby="titre-audit">
+        <h2 id="titre-audit">Journal d'audit</h2>
+        <div class="defilement">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Heure</th>
+                <th scope="col">Utilisateur</th>
+                <th scope="col">Action</th>
+                <th scope="col">Cible</th>
+                <th scope="col">Résultat</th>
+                <th scope="col">Détail</th>
+              </tr>
+            </thead>
+            <tbody id="audit"></tbody>
+          </table>
+        </div>
+        <p class="note">Vingt dernières actions de l'équipe, lectures réussies exclues, d'après les lignes que le service garde en mémoire. Le journal complet part vers la collecte de journaux du cluster.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <span id="version"></span>
+  </footer>
+</body>
+</html>

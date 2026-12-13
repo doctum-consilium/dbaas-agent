@@ -1,0 +1,242 @@
+/* Console de dbaas-agent : une feuille, aucune ressource externe. */
+:root {
+  --fond: #f5f6f8;
+  --carte: #ffffff;
+  --texte: #1c2330;
+  --attenue: #5b6676;
+  --trait: #dfe3ea;
+  --accent: #2f5fd0;
+  --accent-texte: #ffffff;
+  --ok: #1f7a4d;
+  --ok-fond: #e5f4ec;
+  --attente: #8a5a00;
+  --attente-fond: #fbf0d9;
+  --refus: #b3261e;
+  --refus-fond: #fbe9e7;
+  --piste: #e6e9ef;
+  --ombre: 0 1px 2px rgba(20, 30, 50, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fond: #12151b;
+    --carte: #1a1f28;
+    --texte: #e6e9ef;
+    --attenue: #9aa5b5;
+    --trait: #2b3340;
+    --accent: #7ea2ff;
+    --accent-texte: #0e1320;
+    --ok: #6fd3a0;
+    --ok-fond: #17342a;
+    --attente: #f0c36a;
+    --attente-fond: #3a2e12;
+    --refus: #ff9a90;
+    --refus-fond: #3d1d1a;
+    --piste: #2b3340;
+    --ombre: none;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html { font-size: 15px; }
+
+body {
+  margin: 0;
+  background: var(--fond);
+  color: var(--texte);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  line-height: 1.5;
+}
+
+h1, h2, p { margin: 0; }
+
+.bandeau {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 2rem;
+  padding: 0.9rem 1.5rem;
+  background: var(--carte);
+  border-bottom: 1px solid var(--trait);
+}
+
+.bandeau-titre h1 { font-size: 1.15rem; font-weight: 650; letter-spacing: 0.01em; }
+.bandeau-titre p { color: var(--attenue); font-size: 0.87rem; }
+
+.bandeau-contexte {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.93rem;
+}
+
+.identite { color: var(--attenue); margin-left: 0.6rem; }
+.identite strong { color: var(--texte); font-weight: 600; }
+
+main {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 1.25rem 1.5rem 2rem;
+}
+
+.carte {
+  background: var(--carte);
+  border: 1px solid var(--trait);
+  border-radius: 8px;
+  box-shadow: var(--ombre);
+  padding: 1.1rem 1.25rem 1.25rem;
+  margin-bottom: 1rem;
+}
+
+.carte h2 { font-size: 1rem; font-weight: 650; margin-bottom: 0.85rem; }
+
+.note { color: var(--attenue); font-size: 0.87rem; margin-top: 0.75rem; }
+
+/* Message : réussite, attente ou refus. */
+.message {
+  border: 1px solid var(--trait);
+  border-left-width: 4px;
+  border-radius: 6px;
+  padding: 0.7rem 1rem;
+  margin-bottom: 1rem;
+  background: var(--carte);
+  overflow-wrap: anywhere;
+}
+.message.ok { border-color: var(--ok); background: var(--ok-fond); }
+.message.refus { border-color: var(--refus); background: var(--refus-fond); }
+.message .code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+  color: var(--attenue);
+  margin-left: 0.5rem;
+}
+
+/* Jauges de quota. */
+.jauges {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 1rem 1.5rem;
+}
+.jauge-titre { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 0.93rem; }
+.jauge-titre span:last-child { color: var(--attenue); font-variant-numeric: tabular-nums; }
+progress {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 0.5rem;
+  margin-top: 0.35rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--piste);
+  overflow: hidden;
+}
+progress::-webkit-progress-bar { background: var(--piste); }
+progress::-webkit-progress-value { background: var(--accent); }
+progress::-moz-progress-bar { background: var(--accent); }
+progress.plein::-webkit-progress-value { background: var(--refus); }
+progress.plein::-moz-progress-bar { background: var(--refus); }
+
+/* Tableaux. */
+.defilement { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.93rem; }
+th, td { text-align: left; padding: 0.5rem 0.75rem 0.5rem 0; border-bottom: 1px solid var(--trait); vertical-align: top; }
+th { color: var(--attenue); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+td.vide { color: var(--attenue); padding: 0.9rem 0; }
+td.nombre { font-variant-numeric: tabular-nums; white-space: nowrap; }
+code, .hote {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.87rem;
+  overflow-wrap: anywhere;
+}
+
+td code, td.cible { white-space: nowrap; overflow-wrap: normal; }
+
+.etat {
+  display: inline-block;
+  padding: 0.05rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.etat.ok { color: var(--ok); background: var(--ok-fond); }
+.etat.attente { color: var(--attente); background: var(--attente-fond); }
+.etat.refus { color: var(--refus); background: var(--refus-fond); }
+
+/* Formulaire. */
+.champs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.9rem 1.1rem;
+  margin-bottom: 1rem;
+}
+label { font-size: 0.9rem; font-weight: 600; }
+.champs label { display: flex; flex-direction: column; gap: 0.3rem; }
+small { color: var(--attenue); font-weight: 400; font-size: 0.8rem; }
+
+input, select {
+  font: inherit;
+  font-weight: 400;
+  color: var(--texte);
+  background: var(--fond);
+  border: 1px solid var(--trait);
+  border-radius: 6px;
+  padding: 0.4rem 0.6rem;
+  min-width: 0;
+}
+input::placeholder { color: var(--attenue); opacity: 0.8; }
+
+button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent-texte);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 0.42rem 0.95rem;
+  cursor: pointer;
+}
+button.discret { color: var(--texte); background: transparent; border-color: var(--trait); font-weight: 500; }
+button.danger { color: var(--refus); background: transparent; border-color: var(--trait); font-weight: 500; padding: 0.2rem 0.6rem; font-size: 0.87rem; }
+button:disabled { opacity: 0.55; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Plan en attente de confirmation. */
+.plan { border-color: var(--accent); border-left-width: 4px; }
+.plan-resume { font-weight: 600; overflow-wrap: anywhere; }
+.details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.3rem 1.25rem;
+  margin: 0.85rem 0 0;
+  font-size: 0.93rem;
+}
+.details dt { color: var(--attenue); }
+.details dd { margin: 0; overflow-wrap: anywhere; }
+.alertes { margin: 0.85rem 0 0; padding-left: 1.1rem; color: var(--attente); font-size: 0.93rem; }
+.alertes:empty { display: none; }
+.actions { display: flex; gap: 0.6rem; margin-top: 1rem; }
+
+footer {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 0 1.5rem 2rem;
+  color: var(--attenue);
+  font-size: 0.82rem;
+}
+
+.masque {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[hidden] { display: none !important; }
